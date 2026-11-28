@@ -64,6 +64,10 @@ const apiUrl = (arm: Arm) => `http://127.0.0.1:${arm.port}`;
 const IMAGE =
   'ghcr.io/backmesh/backmesh-runner@sha256:40fdb7750bfe3b8f88ebb9d583793f06fd1848f3bdf4e578ae2f441820e13bc2';
 
+const awsEnv = () => ({
+  AWS_ACCESS_KEY_ID: required('AWS_ACCESS_KEY_ID'),
+  AWS_SECRET_ACCESS_KEY: required('AWS_SECRET_ACCESS_KEY'),
+});
 const azureEnv = () => ({
   AZURE_APPLICATION_ID: required('AZURE_CLIENT_ID'),
   AZURE_SECRET: required('AZURE_CLIENT_SECRET'),
@@ -95,10 +99,7 @@ const TARGETS: Record<
     regions: 'us-east-1,us-east-2,us-west-2',
     // backmesh's gp3 performance.
     options: ['--spot', '--disk-iops', '4000', '--disk-throughput', '500'],
-    env: () => ({
-      AWS_ACCESS_KEY_ID: required('AWS_ACCESS_KEY_ID'),
-      AWS_SECRET_ACCESS_KEY: required('AWS_SECRET_ACCESS_KEY'),
-    }),
+    env: awsEnv,
   },
   // `m8a` alone on demand: spot refused it in every us-east-2 zone in run
   // 46196339373, so the spot Jobs measured `m8i`.
@@ -107,10 +108,7 @@ const TARGETS: Record<
     vmTypes: ['m8a.xlarge'],
     regions: 'us-east-1,us-east-2,us-west-2',
     options: ['--disk-iops', '4000', '--disk-throughput', '500'],
-    env: () => ({
-      AWS_ACCESS_KEY_ID: required('AWS_ACCESS_KEY_ID'),
-      AWS_SECRET_ACCESS_KEY: required('AWS_SECRET_ACCESS_KEY'),
-    }),
+    env: awsEnv,
   },
   gcp: {
     provider: 'gcp',

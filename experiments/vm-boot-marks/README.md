@@ -6,8 +6,10 @@
   compared the branch with its baseline, interleaved, ten Jobs per arm on AWS
   and GCP. Diagnose runs 45239655498, 45240676652 and 45241630793 traced
   GCP's stall to its serial console, and run 45242641541 (`aed67c660`)
-  measured that cut, interleaved, ten Jobs per arm. Every run gave marks
-  from all its Jobs and confirmed cleanup. The results are below.
+  measured that cut, interleaved, ten Jobs per arm. Runs 46196339373 and
+  46198124284 (2026-11-28) re-measured on today's runner types, with the
+  launch. Every run gave marks from all its Jobs and confirmed cleanup. The
+  results are below.
 - Decision record: backmesh/backmesh#97, row C14. A backmesh runner's
   queued→first step is 44 s against GitHub's 4 s; 18–22 s of it is between
   the runner VM's kernel start and its container's start, and nothing split
@@ -16,7 +18,8 @@
 - Run: `experiments/vm-boot-marks/run.ts` through the
   [Spike workflow](../../.github/workflows/spike.yml), with `arguments` `[]`
   and `cleanup_arguments` `["cleanup"]`. `["run", "<target>", ...]` runs only
-  the named targets (`aws`, `gcp`, `azure`); `--count=N` sets the Jobs per
+  the named targets (`aws`, `aws-od`, `gcp`, `azure`, `cobalt`); `--count=N`
+  sets the Jobs per
   target (default 5). `--rounds=R` runs R rounds
   of them. `--baseline` also builds this checkout with `baseline.patch`
   applied, which removes the cut under test: now the serial-console cut
@@ -32,17 +35,22 @@
 ## What it measures
 
 The run builds the branch, starts its API and uses its CLI. For each target it
-starts five VM Jobs at once, shaped like backmesh's `backmesh-4` runners: the
-runner image of backmesh v0.5.6 (724 MB of zstd layers, pinned by digest),
-`--host-docker`, 100 GB disk, on demand, `--max-retries 0`.
+starts five VM Jobs at once, shaped like backmesh's 4-vCPU runners: the
+runner image of backmesh v0.7.3-rc.3, with Rust preinstalled (1,000 MB of
+zstd layers for amd64, 863 MB for arm64, pinned by digest), `--host-docker`,
+100 GB disk, `--max-retries 0`.
 
-| Target  | VM types, in order                                         | Regions                    |
-| ------- | ---------------------------------------------------------- | -------------------------- |
-| `aws`   | `m8i.xlarge`, `m7a.xlarge`, `m7i.xlarge`, `m6a.xlarge`     | us-east-2, us-east-1       |
-| `gcp`   | `n2-standard-4`, `n2d-standard-4`                          | us-east4, us-central1      |
-| `azure` | `Standard_D4ads_v5`, `Standard_D4as_v5`, `Standard_D4s_v5` | eastus2, centralus, eastus |
+| Target   | VM types, in order                                       | Regions                         | Disk                             |
+| -------- | -------------------------------------------------------- | ------------------------------- | -------------------------------- |
+| `aws`    | spot `m8a`, `m8i`, `m7a`, `m7i`, `m6a` (`xlarge`)        | us-east-1, us-east-2, us-west-2 | gp3, 4,000 IOPS, 500 MiB/s       |
+| `aws-od` | on-demand `m8a.xlarge`                                   | us-east-1, us-east-2, us-west-2 | gp3, 4,000 IOPS, 500 MiB/s       |
+| `gcp`    | spot `c4d-standard-4`, `n2-standard-4`, `n2d-standard-4` | us-east4, us-central1           | Hyperdisk, 3,000 IOPS, 750 MiB/s |
+| `azure`  | on-demand `Standard_D4s_v5`                              | centralus                       | Premium SSD P10                  |
+| `cobalt` | on-demand `Standard_D4ps_v6` (arm64)                     | eastus2                         | Premium SSD P10                  |
 
-AWS gets backmesh's gp3 4,000 IOPS and 500 MiB/s. The Job's argument is
+Azure runs on our own subscription (`azure_subscription` `own`), whose quota
+allows these: none for `Dadsv5`, 10 vCPUs of `DSv5` in centralus and 32 of
+`DPSv6` in eastus2. The Job's argument is
 `timings`, which the runner's entrypoint answers at once and exits 0 when it
 has no job, so each Job boots exactly as a runner does and then completes.
 
@@ -53,6 +61,7 @@ piece, and per mark:
 
 | Piece                        | From → to                             |
 | ---------------------------- | ------------------------------------- |
+| launch                       | `submit` → kernel                     |
 | kernel and initrd            | kernel → `userspace`                  |
 | systemd to cloud-init        | `userspace` → `cloud-init-local`      |
 | cloud-init local stage       | `cloud-init-local` → `network-online` |
@@ -68,11 +77,71 @@ piece, and per mark:
 | kernel to container start    | kernel → `container-started`          |
 
 The user data's pieces and the API's run side by side; `container-run` waits
-for both. `jobs.json` has every Job's marks, the bytes its pull fetched
+for both. `marks-read` is the uptime at which the API read the marks, just
+before it wrote the Running event, so `run.ts` puts the API's times on the
+kernel's clock: `submit` is the Job's first event and `vm-request` the API's
+record of the launch request that landed, each as the uptime less its seconds
+before the Running event. `jobs.json` has every Job's marks, the bytes its pull fetched
 (`pull-bytes`), its image-pull telemetry and the API's step times. The run
 fails unless every target has marks from all its Jobs.
 
-## Result
+## Result: today's runner types, 2026-11-28
+
+Run 46196339373 (`8e49a9448`, `["run", "--count=2", "--rounds=5"]`, Azure on
+our own subscription) ran ten Jobs each on `aws`, `gcp`, `azure` and
+`cobalt`, two of each target per round, submitted interleaved. Run
+46198124284 (`1c67f06d5`, `["run", "aws-od", "--count=5", "--rounds=2"]`)
+added on-demand `m8a`, because AWS refused spot `m8a.xlarge` in all three
+us-east-2 zones on every Job of the first run, so its spot Jobs landed on
+`m8i.xlarge`. Every Job gave marks and completed, and cleanup left 0 VMs.
+GCP's landed on `c4d-standard-4` in us-central1.
+
+Median (range) of ten Jobs, in seconds:
+
+| Piece                         | AWS spot `m8i`   | AWS `m8a`        | GCP spot `c4d`   | Azure `D4s_v5`      | Azure `D4ps_v6`   |
+| ----------------------------- | ---------------- | ---------------- | ---------------- | ------------------- | ----------------- |
+| **launch** (submit→kernel)    | 10.4 (9.0–14.0)  | 6.2 (5.7–6.5)    | 17.8 (16.6–18.8) | 42.8 (41.5–45.5)    | 41.9 (40.3–45.8)  |
+| of which to launch request    | 5.2              | 1.1              | 1.3              | 29.5                | 29.1              |
+| kernel to user data           | 5.8 (5.3–6.8)    | 5.3 (4.3–6.5)    | 6.4 (5.6–7.5)    | 8.8 (7.8–13.1)      | 6.9 (6.1–7.7)     |
+| Docker install and start      | 4.0 (3.9–4.2)    | 3.2 (3.1–3.4)    | 3.7 (3.5–4.2)    | 7.7 (5.7–21.9)      | 11.9 (6.3–26.6)   |
+| image pull                    | 11.0 (10.7–14.6) | 10.6 (9.8–13.1)  | 17.2 (14.4–23.7) | 51.8 (49.8–54.1)    | 32.6 (29.7–52.2)  |
+| of which the final `sync`     | 4.1              | 4.4              | 6.2              | 16.9                | 7.9               |
+| pull end to container start   | 0.6 (0.4–0.8)    | 0.5 (0.2–0.6)    | 0.7 (0.5–0.9)    | 1.0 (0.6–1.1)       | 0.6 (0.4–1.4)     |
+| kernel to container start     | 20.6 (19.7–25.1) | 19.3 (18.0–20.9) | 27.5 (24.5–33.5) | 68.3 (65.2–73.6)    | 45.0 (41.4–63.7)  |
+| **submit to container start** | 33.6 (30.1–35.3) | 25.4 (24.5–27.3) | 45.2 (43.1–50.4) | 110.5 (107.5–118.8) | 88.3 (83.0–109.4) |
+
+The critical path is the same on every Job of every cloud: launch, kernel to
+user data, Docker's archive, containerd's start (the pull starts then, at
+8–15 s), the pull, then `docker run`. Docker's own start, sshd and the API's
+SSH steps (done at 10.5–22.6 s) run beside the pull and finish before it. The
+pulls fetched 1,035–1,067 MB on amd64 and 902 MB on arm64. `submit` is the
+API's first event for the Job, which leaves out the CLI's own call.
+
+- **AWS (25.4 s on `m8a`, 33.6 s on spot).** The launch is 6.2 s on demand.
+  Spot adds 4.2 s: EC2 refuses `m8a` in each us-east-2 zone in turn (2.9 s),
+  and the API takes 0.8 s more to move to `m8i`. The pull runs at about 100 MB/s and is
+  the largest piece. Kernel to container start went from 18.3 s with v0.5.6's
+  724 MB image to 19.3–20.6 s with this 1,000 MB one.
+- **GCP (45.2 s).** The kernel starts 16.4 s after the launch request,
+  against about 5 s on AWS. The pull runs at 60 MB/s on the spot Hyperdisk.
+  Kernel to container start is 27.5 s, against 36.1 s on `n2` with
+  `pd-standard` and the smaller image.
+- **Azure (110.5 s on `D4s_v5`, 88.3 s on Cobalt).** Two pieces dominate.
+  The API spends about 29 s between the Job's first event and recording its
+  launch request, against 1 s elsewhere, in steps that don't log their time;
+  splitting them is a follow-up. Then the pull: with no resource disk, it
+  writes to the 100 GB Premium SSD (P10: 500 IOPS, 100 MB/s), at 21 MB/s on
+  `D4s_v5`, with a 17 s `sync`. Kernel to container start is 68.3 s, against
+  30.7 s on `D4ads_v5`, whose resource disk took the image stores. Cobalt is
+  quicker: 45.0 s to the container (Mann–Whitney U=100, exact p<0.0001) and a
+  32.6 s pull (U=94, p=0.0003), but it ran in eastus2 and `D4s_v5` in
+  centralus, with a smaller image, so this doesn't separate the type from the
+  region. The launch doesn't differ (42.8 s and 41.9 s, U=56, p=0.68).
+- Not run: `Standard_D4ads_v5`, backmesh's first Azure type, because our
+  subscription has no `Dadsv5` quota. With quota, its resource disk should
+  take the pull off the P10.
+
+## Result, 2026-11-23: the old types
 
 Run 45099715079 (`2f01caa2d`, 2026-11-23). Each value is the median of five
 Jobs, in seconds; the marks are seconds after the kernel started.
@@ -237,6 +306,7 @@ nothing and the run leaves them out.
 About $1 a run of fifteen 4-vCPU VMs, each up for 2–5 minutes, at on-demand
 prices of $0.17–0.20 an hour. The interleaved run's 40 VMs cost about $3,
 the serial-console A/B's 20 about $1.50, and the diagnose runs' 10 under $1.
+The 2026-11-28 runs' 50 VMs, each up for 2–4 minutes, cost under $1.
 
 ## Cleanup
 
