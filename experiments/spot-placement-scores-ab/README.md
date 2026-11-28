@@ -1,6 +1,7 @@
 # Spot placement-score A/B
 
-- Status: running.
+- Status: complete. Run 46194238674 (`b83fd2c`, 2026-11-28 13:59–14:09
+  PST) ran 24 rounds, and its cleanup found nothing left.
 - Decision record: the A/B for ordering AWS spot candidates by
   `GetSpotPlacementScores` and ranking repeated `--vm-type` by type before
   region, the proposal of the
@@ -38,7 +39,30 @@ runner's temp directory; re-run `["cleanup"]` from the same job to resume.
 
 ## Results
 
-Pending.
+[Run 46194238674](https://github.com/anycloud-sh/anycloud/actions/runs/46194238674):
+48 trials, n = 24 per arm, all of which landed a VM. Medians, with p90 in
+parentheses (nearest rank). Both include the driver's 1 s polling and the
+CLI's start, about 4.5 s for a launch no zone refuses.
+
+| Arm    | On m8a | Accepted s | Running s   | Refused zones per launch, median |
+| ------ | ------ | ---------- | ----------- | -------------------------------- |
+| today  | 8/24   | 9.5 (9.6)  | 24.8 (27.3) | 2                                |
+| scores | 24/24  | 4.6 (5.9)  | 19.8 (22.3) | 0                                |
+
+The `scores` API read every score it asked for.
+
+- **today** started with m8a in us-east-2, its first region. In 16 rounds
+  us-east-2's zones refused m8a, and the region-first order then took m8i
+  in us-east-2a, after 8.3–12.2 s. In rounds 15–22 us-east-2a had m8a, and
+  it landed there in 4.5 s.
+- **scores** put us-east-1 first, whose zones scored best for m8a, and
+  landed m8a in us-east-1b or 1c every time, in 4.5–6.2 s. In 8 rounds the
+  zone it tried first refused it once.
+- The run doesn't separate the two parts: type-first ranking alone would
+  also have landed m8a, after us-east-2's refusals.
+
+This is one 10-minute window on a Saturday afternoon (PST); capacity varies
+by hour.
 
 ## Promotion criteria
 
