@@ -80,13 +80,15 @@ describe('parseBootMarks', () => {
 });
 
 describe('readBootMarks', () => {
-  it("adds the container's creation and start on the uptime clock", async () => {
+  it("adds the read and the container's creation and start on the uptime clock", async () => {
     const created = new Date(Date.now() - 12_000).toISOString();
     const started = new Date(Date.now() - 10_000).toISOString();
     const host = onHost('prepare-start 5.00\n', `${created} ${started}`);
     const now = uptime();
     const marks = await readBootMarks(host.exec, 'job-a');
     expect(marks!['prepare-start']).toBe(5);
+    expect(marks!['marks-read']).toBeGreaterThanOrEqual(Math.floor(now));
+    expect(marks!['marks-read']).toBeLessThanOrEqual(uptime() + 0.01);
     expect(marks!['container-created']).toBeCloseTo(now - 12, 0);
     expect(marks!['container-started']).toBeCloseTo(now - 10, 0);
   });
@@ -94,7 +96,7 @@ describe('readBootMarks', () => {
   it('keeps the marks without a container, and is undefined with neither', async () => {
     await expect(
       readBootMarks(onHost('api-ssh 9.10\n').exec, 'job-a'),
-    ).resolves.toEqual({ 'api-ssh': 9.1 });
+    ).resolves.toEqual({ 'api-ssh': 9.1, 'marks-read': expect.any(Number) });
     await expect(
       readBootMarks(onHost(null).exec, 'job-a'),
     ).resolves.toBeUndefined();
