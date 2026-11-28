@@ -7,7 +7,7 @@
  * event.
  *
  * `run [target...] [--count=N] [--rounds=R] [--baseline]` (default: aws gcp
- * azure azure-arm, 5, 1) starts COUNT Jobs per target in each of R rounds. With
+ * azure cobalt, 5, 1) starts COUNT Jobs per target in each of R rounds. With
  * `--baseline` it also builds the branch with baseline.patch applied (the
  * branch before its cuts) and runs that API beside the branch's, alternating
  * each round's submissions between the two, so both arms meet the same cloud
@@ -71,7 +71,7 @@ const azureEnv = () => ({
   AZURE_DIRECTORY_ID: required('AZURE_TENANT_ID'),
 });
 
-type Target = 'aws' | 'gcp' | 'azure' | 'azure-arm';
+type Target = 'aws' | 'gcp' | 'azure' | 'cobalt';
 type Provider = 'aws' | 'gcp' | 'azure';
 /**
  * backmesh's 4-vCPU runners (src/runners/classes.ts, runner-jobs.ts): spot on
@@ -127,7 +127,7 @@ const TARGETS: Record<
     options: [],
     env: azureEnv,
   },
-  'azure-arm': {
+  cobalt: {
     provider: 'azure',
     vmTypes: ['Standard_D4ps_v6'],
     regions: 'eastus2',
@@ -343,10 +343,8 @@ async function terminateAndAwaitCleanup(
         `(SELECT COUNT(*) FROM vms v WHERE v.workload_id = w.id AND v.ended_at IS NULL) AS live_vms ` +
         `FROM workloads w WHERE w.id IN (${sqlList(ids)})`,
     );
-    if (
-      rows.length === ids.length &&
-      rows.every((row) => row.cleaned_at !== null && row.live_vms === 0)
-    )
+    // An ID the inventory holds but the API refused has no row and no VM.
+    if (rows.every((row) => row.cleaned_at !== null && row.live_vms === 0))
       return rows;
     if (Date.now() > deadline) throw new Error('Jobs were not cleaned up');
     await sleep(10_000);
@@ -709,7 +707,7 @@ if (command === 'run') {
   );
   const named = rest.filter((arg) => !arg.startsWith('--'));
   const targets = (
-    named.length ? named : ['aws', 'gcp', 'azure', 'azure-arm']
+    named.length ? named : ['aws', 'gcp', 'azure', 'cobalt']
   ) as Target[];
   for (const target of targets)
     if (!(target in TARGETS)) throw new Error(`Unknown target ${target}`);
