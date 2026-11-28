@@ -1303,7 +1303,8 @@ describe('AWS candidate region filter', () => {
               },
             ],
           });
-        launch.ec2client = launch.ec2LaunchClient = { send } as any;
+        const client = { send };
+        launch.ec2client = launch.ec2LaunchClient = client as any;
         const subnet = (zone: string, zoneId: string) => ({
           id: `subnet-${zone}`,
           zone,
