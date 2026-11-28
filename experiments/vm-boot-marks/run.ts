@@ -466,18 +466,16 @@ function summarize(jobs: ReturnType<typeof samples>) {
   };
 }
 
+/** One credential per provider: the API refuses the same one twice. */
 function addCredentials(arm: Arm, targets: Target[]) {
-  for (const target of targets)
+  const providers = new Map(
+    targets.map((target) => [TARGETS[target].provider, TARGETS[target].env]),
+  );
+  for (const [provider, env] of providers)
     cli(
       arm,
-      [
-        'credentials',
-        'new',
-        `${target}-spike`,
-        '--provider',
-        TARGETS[target].provider,
-      ],
-      TARGETS[target].env(),
+      ['credentials', 'new', `${provider}-spike`, '--provider', provider],
+      env(),
     );
 }
 
@@ -513,7 +511,7 @@ function submit(
     '--id',
     id,
     '--credentials',
-    `${target}-spike`,
+    `${spec.provider}-spike`,
     '--regions',
     spec.regions,
     ...spec.vmTypes.flatMap((vmType) => ['--vm-type', vmType]),
