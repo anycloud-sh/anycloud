@@ -71,7 +71,7 @@ const azureEnv = () => ({
   AZURE_DIRECTORY_ID: required('AZURE_TENANT_ID'),
 });
 
-type Target = 'aws' | 'gcp' | 'azure' | 'cobalt';
+type Target = 'aws' | 'aws-od' | 'gcp' | 'azure' | 'cobalt';
 type Provider = 'aws' | 'gcp' | 'azure';
 /**
  * backmesh's 4-vCPU runners (src/runners/classes.ts, runner-jobs.ts): spot on
@@ -95,6 +95,18 @@ const TARGETS: Record<
     regions: 'us-east-1,us-east-2,us-west-2',
     // backmesh's gp3 performance.
     options: ['--spot', '--disk-iops', '4000', '--disk-throughput', '500'],
+    env: () => ({
+      AWS_ACCESS_KEY_ID: required('AWS_ACCESS_KEY_ID'),
+      AWS_SECRET_ACCESS_KEY: required('AWS_SECRET_ACCESS_KEY'),
+    }),
+  },
+  // `m8a` alone on demand: spot refused it in every us-east-2 zone in run
+  // 46196339373, so the spot Jobs measured `m8i`.
+  'aws-od': {
+    provider: 'aws',
+    vmTypes: ['m8a.xlarge'],
+    regions: 'us-east-1,us-east-2,us-west-2',
+    options: ['--disk-iops', '4000', '--disk-throughput', '500'],
     env: () => ({
       AWS_ACCESS_KEY_ID: required('AWS_ACCESS_KEY_ID'),
       AWS_SECRET_ACCESS_KEY: required('AWS_SECRET_ACCESS_KEY'),
