@@ -103,7 +103,7 @@ export function createVmCommand(): Command {
     .option('--region <region>', 'Cloud region (e.g., us-east-1)')
     .option(
       '--vm-type <type>',
-      'VM type. Repeatable for an ordered fallback pool.',
+      'VM type. Repeatable for an ordered fallback pool: each type in every region before the next.',
       (value: string, previous: string[]) => [...previous, value],
       [] as string[],
     )

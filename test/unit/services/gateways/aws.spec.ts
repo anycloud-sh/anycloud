@@ -32,6 +32,7 @@ import {
   isAWSNotFound,
   AWS_SHARED_SERVICE_SG_NAME,
   resetAwsCandidatePreflightCache,
+  resetAwsSpotScores,
 } from '../../../../src/api/services/gateways/aws';
 import {
   canFilterCandidateRegions,
@@ -272,6 +273,12 @@ vi.mock('@aws-sdk/client-ec2', () => ({
     this.input = input;
   }),
   TerminateInstancesCommand: vi.fn().mockImplementation(function (
+    this: { input: unknown },
+    input: unknown,
+  ) {
+    this.input = input;
+  }),
+  GetSpotPlacementScoresCommand: vi.fn().mockImplementation(function (
     this: { input: unknown },
     input: unknown,
   ) {
@@ -1208,6 +1215,157 @@ describe('AWS candidate region filter', () => {
     resetAwsCandidatePreflightCache();
     getEnabledRegionsMock.mockReset();
     getZeroQuotaRegionsMock.mockReset();
+  });
+
+  describe('spot placement scores', () => {
+    const scoresSend = vi.fn();
+    beforeEach(() => {
+      resetAwsSpotScores();
+      scoresSend.mockReset();
+      vi.mocked(EC2Client).mockImplementation(function (this: EC2Client) {
+        Object.assign(this, { send: scoresSend });
+      });
+      getEnabledRegionsMock.mockResolvedValue(
+        new Set(['us-east-1', 'us-west-2', 'eu-west-1']),
+      );
+      getZeroQuotaRegionsMock.mockResolvedValue(zeroQuotaResult([]));
+    });
+    const scores = (...rows: [string, string, number][]) => ({
+      SpotPlacementScores: rows.map(([Region, AvailabilityZoneId, Score]) => ({
+        Region,
+        AvailabilityZoneId,
+        Score,
+      })),
+    });
+
+    it('orders spot regions by their best zone, then the launch tries that zone first', async () => {
+      vi.useFakeTimers();
+      try {
+        // us-east-1 isn't scored: it counts as 0 and goes last.
+        scoresSend.mockResolvedValue(
+          scores(
+            ['us-west-2', 'usw2-az1', 3],
+            ['eu-west-1', 'euw1-az2', 9],
+            ['eu-west-1', 'euw1-az1', 1],
+          ),
+        );
+        const aws = new AWS(completeCloudConfig({ ...mockConfig, spot: true }));
+        const ranked = [candidates[2], candidates[1], candidates[0]];
+        await expect(
+          filterCandidateRegions(aws, candidates, true, 'deploy-1'),
+        ).resolves.toEqual(ranked);
+        expect(scoresSend).toHaveBeenCalledTimes(1);
+        expect(scoresSend.mock.calls[0]![0].input).toEqual({
+          InstanceTypes: ['g6e.48xlarge'],
+          TargetCapacity: 1,
+          SingleAvailabilityZone: true,
+          RegionNames: ['us-east-1', 'us-west-2', 'eu-west-1'],
+          MaxResults: 1000,
+        });
+
+        // The preflight's own snapshot expires after a minute; the scores
+        // last five, so the next preflight sends no extra call.
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        await expect(
+          filterCandidateRegions(aws, candidates, true, 'deploy-2'),
+        ).resolves.toEqual(ranked);
+        expect(scoresSend).toHaveBeenCalledTimes(1);
+
+        // A spot launch into the Jobs VPC tries the best-scored zone first.
+        const launch = new AWS(
+          completeCloudConfig({
+            ...mockConfig,
+            region: 'eu-west-1',
+            spot: true,
+          }),
+        );
+        vi.spyOn(launch, 'resolveAmi').mockResolvedValue(
+          resolvedAmi('ami-123'),
+        );
+        const send = vi
+          .fn()
+          .mockRejectedValueOnce(
+            Object.assign(new Error('full'), {
+              name: 'InsufficientInstanceCapacity',
+            }),
+          )
+          .mockResolvedValueOnce({ Instances: [{ InstanceId: 'i-123' }] })
+          .mockResolvedValue({
+            Reservations: [
+              {
+                Instances: [
+                  {
+                    InstanceId: 'i-123',
+                    PublicIpAddress: '1.2.3.4',
+                    PrivateIpAddress: '10.0.0.1',
+                  },
+                ],
+              },
+            ],
+          });
+        launch.ec2client = launch.ec2LaunchClient = { send } as any;
+        const subnet = (zone: string, zoneId: string) => ({
+          id: `subnet-${zone}`,
+          zone,
+          zoneId,
+        });
+        await launch.compute().newVM(
+          makeNewVMProps({
+            vmId: 'job-1-0',
+            network: {
+              securityGroupId: 'sg-1',
+              subnets: [
+                subnet('eu-west-1a', 'euw1-az1'),
+                subnet('eu-west-1b', 'euw1-az3'),
+                subnet('eu-west-1c', 'euw1-az2'),
+              ],
+            },
+          }),
+        );
+        expect(
+          send.mock.calls
+            .slice(0, 2)
+            .map(([command]) => command.input.NetworkInterfaces[0].SubnetId),
+        ).toEqual(['subnet-eu-west-1c', 'subnet-eu-west-1a']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the order when EC2 denies the scores, and never asks on-demand', async () => {
+      scoresSend.mockRejectedValue(
+        Object.assign(new Error('not authorized'), {
+          name: 'UnauthorizedOperation',
+        }),
+      );
+      const aws = new AWS(completeCloudConfig(mockConfig));
+      await expect(
+        filterCandidateRegions(aws, candidates, true, 'deploy-1'),
+      ).resolves.toEqual(candidates);
+      expect(scoresSend).toHaveBeenCalledTimes(1);
+
+      resetAwsCandidatePreflightCache();
+      scoresSend.mockClear();
+      await expect(
+        filterCandidateRegions(aws, candidates, false, 'deploy-2'),
+      ).resolves.toEqual(candidates);
+      expect(scoresSend).not.toHaveBeenCalled();
+    });
+
+    it('asks for at most 10 regions a request', async () => {
+      const regions = Array.from({ length: 12 }, (_, i) => `r-${i}`);
+      getEnabledRegionsMock.mockResolvedValue(new Set(regions));
+      scoresSend.mockResolvedValue(scores());
+      await filterCandidateRegions(
+        new AWS(completeCloudConfig(mockConfig)),
+        regions.map((region) => ({ vmType: 'g6e.48xlarge', region })),
+        true,
+        'deploy-1',
+      );
+      expect(
+        scoresSend.mock.calls.map(([command]) => command.input.RegionNames),
+      ).toEqual([regions.slice(0, 10), regions.slice(10)]);
+    });
   });
 
   it('reuses a settled candidate preflight until the short TTL expires', async () => {

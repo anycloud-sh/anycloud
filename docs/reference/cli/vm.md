@@ -49,20 +49,20 @@ accepted.
 
 ## Creation options
 
-| Option                | Description                                                     |
-| --------------------- | --------------------------------------------------------------- |
-| `-i, --id ID`         | Custom workload ID                                              |
-| `--credentials NAME`  | Select a saved credential; required when selection is ambiguous |
-| `--region REGION`     | Pin a region within the selected account                        |
-| `--zone ZONE`         | Pin an availability zone                                        |
-| `--vm-type TYPE`      | Exact VM; repeat for an ordered fallback pool                   |
-| `--gpu-type TYPE`     | GPU model/count; repeat for an ordered fallback pool            |
-| `--disk-size GB`      | Root disk capacity                                              |
-| `--disk-tier TIER`    | `medium`, `high`, or `ultra`                                    |
-| `-e, --env KEY=VALUE` | Environment value; repeatable                                   |
-| `--env-file FILE`     | Load a dotenv file                                              |
-| `--secret NAME`       | Inject a named Secret; repeatable                               |
-| `--wait`              | Wait until the VM is running, then exit `0`                     |
+| Option                | Description                                                               |
+| --------------------- | ------------------------------------------------------------------------- |
+| `-i, --id ID`         | Custom workload ID                                                        |
+| `--credentials NAME`  | Select a saved credential; required when selection is ambiguous           |
+| `--region REGION`     | Pin a region within the selected account                                  |
+| `--zone ZONE`         | Pin an availability zone                                                  |
+| `--vm-type TYPE`      | Exact VM; repeat for an ordered fallback pool, each in every region first |
+| `--gpu-type TYPE`     | GPU model/count; repeat for an ordered fallback pool                      |
+| `--disk-size GB`      | Root disk capacity                                                        |
+| `--disk-tier TIER`    | `medium`, `high`, or `ultra`                                              |
+| `-e, --env KEY=VALUE` | Environment value; repeatable                                             |
+| `--env-file FILE`     | Load a dotenv file                                                        |
+| `--secret NAME`       | Inject a named Secret; repeatable                                         |
+| `--wait`              | Wait until the VM is running, then exit `0`                               |
 
 Examples:
 

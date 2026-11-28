@@ -646,6 +646,7 @@ describe('compute runtime config resolution', () => {
       enabled: new Set(candidates.map((candidate) => candidate.region)),
       zeroByVmType: new Map(),
       unknownByVmType: new Map(),
+      scoresByVmType: new Map(),
       complete: true,
     }));
     vi.spyOn(

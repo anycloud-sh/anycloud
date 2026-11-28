@@ -486,7 +486,8 @@ refuses it.
 `AnycloudAccess` is everything Anycloud does with an AWS key: launch, recover
 and terminate VMs, create the [VPC VM Jobs run in](/platform/jobs#vm-job-network),
 create and delete Buckets, mint the short-lived token each
-VM syncs a Bucket with, and read regions, quotas and costs. It grants no IAM
+VM syncs a Bucket with, and read regions, quotas, spot placement scores and
+costs. It grants no IAM
 action except creating the Spot service-linked role: AWS creates
 `AWSServiceRoleForEC2Spot` automatically only for a console request, and asks
 API callers to make sure it exists
@@ -529,7 +530,8 @@ An administrator can narrow it further:
       "ec2:DescribeSpotInstanceRequests",
       "ec2:DescribeSubnets",
       "ec2:DescribeVolumes",
-      "ec2:DescribeVpcs"
+      "ec2:DescribeVpcs",
+      "ec2:GetSpotPlacementScores"
     ],
     "Resource": "*"
   },

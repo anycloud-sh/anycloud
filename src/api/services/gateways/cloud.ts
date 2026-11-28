@@ -1448,6 +1448,11 @@ export interface CandidateRegionFilterOps<
   ): TAssessmentContext;
   isComplete?(snapshot: TSnapshot): boolean;
   operationName?(input: CandidateRegionFilterInput): string;
+  /**
+   * A live capacity score for the candidate, higher first. Each class keeps
+   * its order among equal scores.
+   */
+  score?(snapshot: TSnapshot, candidate: CandidateRegion): number;
   /** See CandidateRegionFilterPublic.providesLiveCapacitySignal. */
   providesLiveCapacitySignal?: boolean;
 }
@@ -1667,6 +1672,13 @@ export function createCandidateRegionFilter<TSnapshot, TAssessmentContext>(
         unavailable,
         complete: isComplete(snapshot),
       });
+      if (ops.score) {
+        const score = (candidate: CandidateRegion) =>
+          ops.score!(snapshot, candidate);
+        for (const list of [verified, unknown]) {
+          list.sort((a, b) => score(b) - score(a));
+        }
+      }
       return { verified, unknown, ordered: [...verified, ...unknown] };
     },
   };
