@@ -6,7 +6,7 @@
  * to clean up any orphaned resources from previous failed test runs.
  *
  * Usage: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/gcp.ts
- *        (add --check to only report, and fail on, what the sweep would reclaim)
+ *        (see ./policy.ts for --test-apis-only and --check)
  */
 
 import { DisksClient, InstancesClient } from '@google-cloud/compute';
@@ -14,7 +14,7 @@ import { completeCloudConfig } from '../../src/shared/cloud-config.js';
 import { GCP } from '../../src/api/services/gateways/gcp';
 import { CloudConfig, CloudType } from '../../src/shared/cloud.js';
 import { sweepOnboardingSmokeBuckets } from './gcp-onboarding-buckets';
-import { CI_RESOURCE_SWEEP_CHECK, CI_RESOURCE_SWEEP_POLICY } from './policy';
+import { CI_CLEANUP } from './policy';
 import { runCloudCleanup } from './runner';
 
 async function main() {
@@ -126,19 +126,19 @@ async function main() {
         vmType: 'e2-micro',
       };
       return new GCP(completeCloudConfig(testConfig)).sweeper().sweepResources({
-        policy: CI_RESOURCE_SWEEP_POLICY,
-        dryRun: CI_RESOURCE_SWEEP_CHECK,
+        policy: CI_CLEANUP.policy,
+        dryRun: CI_CLEANUP.check,
       });
     },
     // Onboarding smoke buckets a failed key import left behind; buckets are
     // project-global, so once per run.
-    ...(!CI_RESOURCE_SWEEP_CHECK && {
+    ...(!CI_CLEANUP.testApisOnly && {
       accountWide: {
         label: 'bucket',
         run: () => sweepOnboardingSmokeBuckets(credentials),
       },
     }),
-    check: CI_RESOURCE_SWEEP_CHECK,
+    check: CI_CLEANUP.check,
   });
 }
 

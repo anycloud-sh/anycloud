@@ -6,8 +6,8 @@
  * to clean up any orphaned resources from previous failed test runs.
  *
  * Usage: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/aws.ts
- *        (add --multivpc-vpcs to run only the multi-VPC test VPC pass, or
- *        --check to only report, and fail on, what the sweep would reclaim)
+ *        (add --multivpc-vpcs to run only the multi-VPC test VPC pass; see
+ *        ./policy.ts for --test-apis-only and --check)
  */
 
 import {
@@ -19,7 +19,7 @@ import {
 import { completeCloudConfig } from '../../src/shared/cloud-config.js';
 import { AWS } from '../../src/api/services/gateways/aws';
 import { CloudConfig, CloudType } from '../../src/shared/cloud.js';
-import { CI_RESOURCE_SWEEP_CHECK, CI_RESOURCE_SWEEP_POLICY } from './policy';
+import { CI_CLEANUP } from './policy';
 import { runCloudCleanup } from './runner';
 
 async function main() {
@@ -48,7 +48,7 @@ async function main() {
 
   // Reclaim throwaway VPCs that aws-multivpc.spec.ts leaked. DeleteVpc refuses
   // a non-empty VPC; any EC2 error is logged and the cleanup continues.
-  const { Vpcs = [] } = CI_RESOURCE_SWEEP_CHECK
+  const { Vpcs = [] } = CI_CLEANUP.testApisOnly
     ? { Vpcs: [] }
     : await ec2
         .send(
@@ -88,8 +88,8 @@ async function main() {
     cleanupUnit: async (region) => {
       const aws = new AWS(completeCloudConfig(mkConfig(region)));
       const result = await aws.sweeper().sweepResources({
-        policy: CI_RESOURCE_SWEEP_POLICY,
-        dryRun: CI_RESOURCE_SWEEP_CHECK,
+        policy: CI_CLEANUP.policy,
+        dryRun: CI_CLEANUP.check,
       });
       return result;
     },
@@ -101,11 +101,11 @@ async function main() {
       run: () =>
         new AWS(completeCloudConfig(mkConfig('us-east-1'))).sweeper()
           .sweepStorage!({
-          policy: CI_RESOURCE_SWEEP_POLICY,
-          dryRun: CI_RESOURCE_SWEEP_CHECK,
+          policy: CI_CLEANUP.policy,
+          dryRun: CI_CLEANUP.check,
         }),
     },
-    check: CI_RESOURCE_SWEEP_CHECK,
+    check: CI_CLEANUP.check,
   });
 }
 

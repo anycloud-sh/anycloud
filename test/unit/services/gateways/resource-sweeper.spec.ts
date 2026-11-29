@@ -20,6 +20,7 @@ import {
 import {
   CI_RESOURCE_SWEEP_MIN_AGE_MS,
   CI_RESOURCE_SWEEP_POLICY,
+  CI_TEST_API_SWEEP_POLICY,
 } from '../../../../ci/cleanup/policy';
 
 const POLICY: ResourceSweepPolicy = {
@@ -111,17 +112,32 @@ describe('isResourceSweepCandidate', () => {
     const realApi = stamped('0123456789abcdef0123456789abcdef');
     const old = Date.now() - CI_RESOURCE_SWEEP_MIN_AGE_MS - 1_000;
     const recent = Date.now();
-    const sweeps = (candidate: object) =>
-      isResourceSweepCandidate(candidate, CI_RESOURCE_SWEEP_POLICY);
+    for (const policy of [CI_RESOURCE_SWEEP_POLICY, CI_TEST_API_SWEEP_POLICY]) {
+      const sweeps = (candidate: object) =>
+        isResourceSweepCandidate(candidate, policy);
+      expect(sweeps({ ...testApi, createdAt: old })).toBe(true);
+      expect(
+        sweeps({ ...testApi, createdAt: recent, endedAt: String(recent) }),
+      ).toBe(true);
+      expect(sweeps({ ...testApi, createdAt: recent })).toBe(false);
+      expect(
+        sweeps({ ...realApi, createdAt: old, endedAt: String(recent) }),
+      ).toBe(false);
+    }
+  });
 
-    expect(sweeps({ ...testApi, createdAt: old })).toBe(true);
-    expect(
-      sweeps({ ...testApi, createdAt: recent, endedAt: String(recent) }),
-    ).toBe(true);
-    expect(sweeps({ ...testApi, createdAt: recent })).toBe(false);
-    expect(
-      sweeps({ ...realApi, createdAt: old, endedAt: String(recent) }),
-    ).toBe(false);
+  // The hourly sweep runs with no test beside it to prove what is CI's.
+  it('leaves old unstamped and test-user resources to the post-test sweep', () => {
+    const old = Date.now() - CI_RESOURCE_SWEEP_MIN_AGE_MS - 1_000;
+    for (const candidate of [
+      { createdAt: old },
+      { createdAt: old, detached: true },
+      { userId: TEST_USERNAMES[0], createdAt: old, endedAt: '1' },
+    ]) {
+      expect(
+        isResourceSweepCandidate(candidate, CI_TEST_API_SWEEP_POLICY),
+      ).toBe(false);
+    }
   });
 
   it('never treats a resource another installation stamped as unowned', () => {

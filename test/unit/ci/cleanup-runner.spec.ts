@@ -133,6 +133,7 @@ describe('runCloudCleanup', () => {
           errors: [],
         }),
         check: true,
+        checkRetryMs: 0,
       }),
     ).rejects.toThrow('process.exit');
 
@@ -156,10 +157,33 @@ describe('runCloudCleanup', () => {
           units: ['us-east-1'],
           cleanupUnit,
           check: true,
+          checkRetryMs: 0,
         }),
       ).rejects.toThrow('process.exit');
       expect(exit).toHaveBeenCalledWith(code);
       exit.mockRestore();
     }
+  });
+
+  it('passes a check whose second look finds the resource gone', async () => {
+    const exit = spyOnExit();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const looks = [
+      { vmIds: ['i-stopping'], otherResources: [], errors: [] },
+      { vmIds: [], otherResources: [], errors: [] },
+    ];
+
+    await expect(
+      runCloudCleanup({
+        cloud: 'AWS',
+        units: ['us-east-1'],
+        cleanupUnit: async () => looks.shift()!,
+        check: true,
+        checkRetryMs: 0,
+      }),
+    ).rejects.toThrow('process.exit');
+
+    expect(looks).toEqual([]);
+    expect(exit).toHaveBeenCalledWith(0);
   });
 });

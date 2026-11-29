@@ -3,8 +3,12 @@ name: CI Resource Sweep
 # A test whose runner is lost or whose run is cancelled never tears down, and a
 # run's own post-cleanup reclaims only test resources older than the sweep age
 # (ci/cleanup/policy.ts). This sweeps every cloud each hour so such a leak lives
-# at most one sweep past that age, then fails, and tells Slack, when a test
-# resource older than it is still there.
+# at most one sweep past that age, then fails when a test resource older than
+# it is still there, and tells Slack when it starts failing.
+#
+# It reclaims only what a test API stamped (--test-apis-only), and on Azure
+# only in our own subscription (the AZURE_OWN_* secrets): cloud-e2e's
+# AZURE_SUBSCRIPTION_ID is shared with another organization's deployments.
 
 on:
   schedule:
@@ -31,50 +35,75 @@ jobs:
     env:
       AWS_ACCESS_KEY_ID: ${{ matrix.cloud == 'aws' && secrets.AWS_ACCESS_KEY_ID || '' }}
       AWS_SECRET_ACCESS_KEY: ${{ matrix.cloud == 'aws' && secrets.AWS_SECRET_ACCESS_KEY || '' }}
-      AZURE_SUBSCRIPTION_ID: ${{ matrix.cloud == 'azure' && secrets.AZURE_SUBSCRIPTION_ID || '' }}
-      AZURE_TENANT_ID: ${{ matrix.cloud == 'azure' && (secrets.AZURE_DIRECTORY_ID || secrets.AZURE_TENANT_ID) || '' }}
-      AZURE_CLIENT_ID: ${{ matrix.cloud == 'azure' && (secrets.AZURE_APPLICATION_ID || secrets.AZURE_CLIENT_ID) || '' }}
-      AZURE_CLIENT_SECRET: ${{ matrix.cloud == 'azure' && (secrets.AZURE_SECRET || secrets.AZURE_CLIENT_SECRET) || '' }}
+      AZURE_SUBSCRIPTION_ID: ${{ matrix.cloud == 'azure' && secrets.AZURE_OWN_SUBSCRIPTION_ID || '' }}
+      AZURE_TENANT_ID: ${{ matrix.cloud == 'azure' && secrets.AZURE_OWN_TENANT_ID || '' }}
+      AZURE_CLIENT_ID: ${{ matrix.cloud == 'azure' && secrets.AZURE_OWN_CLIENT_ID || '' }}
+      AZURE_CLIENT_SECRET: ${{ matrix.cloud == 'azure' && secrets.AZURE_OWN_CLIENT_SECRET || '' }}
       GCP_PROJECT_ID: ${{ matrix.cloud == 'gcp' && secrets.GCP_PROJECT_ID || '' }}
       GCP_PRIVATE_KEY: ${{ matrix.cloud == 'gcp' && secrets.GCP_PRIVATE_KEY || '' }}
       GCP_CLIENT_EMAIL: ${{ matrix.cloud == 'gcp' && secrets.GCP_CLIENT_EMAIL || '' }}
       LAMBDA_API_KEY: ${{ matrix.cloud == 'lambda' && secrets.LAMBDA_API_KEY || '' }}
 
     steps:
+      - name: Skip Azure without our own subscription
+        id: no-own-azure
+        if: matrix.cloud == 'azure' && env.AZURE_SUBSCRIPTION_ID == ''
+        run: echo "::notice::AZURE_OWN_* secrets are not set in cloud-e2e; Azure is not swept"
+
       - uses: actions/checkout@v5
+        if: steps.no-own-azure.outcome == 'skipped'
       - name: Install runner tools
+        if: steps.no-own-azure.outcome == 'skipped'
         run: bash ci/install-runner-tools.sh
 
       - name: Mask the AWS account ID
-        if: matrix.cloud == 'aws'
+        if: steps.no-own-azure.outcome == 'skipped' && matrix.cloud == 'aws'
         run: bash ci/aws-account-redaction.sh mask
 
       - name: Setup Node.js 22
+        if: steps.no-own-azure.outcome == 'skipped'
         uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: ${{ vars.CI_BACKEND == 'hosted' && 'yarn' || '' }}
 
       - name: Install dependencies
+        id: install
+        if: steps.no-own-azure.outcome == 'skipped'
         run: bash scripts/ci-install-dependencies.sh
 
-      - name: Bind CI's GCP account to its roles
-        if: matrix.cloud == 'gcp'
-        run: npx tsx ci/gcp-roles.ts
-
-      - name: Build
-        run: yarn build
-
       - name: Sweep test resources
-        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx "ci/cleanup/${{ matrix.cloud }}.ts"
+        if: steps.install.outcome == 'success'
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx "ci/cleanup/${{ matrix.cloud }}.ts" --test-apis-only
 
       - name: Fail on test resources older than the sweep age
-        if: always()
+        if: always() && steps.install.outcome == 'success'
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx "ci/cleanup/${{ matrix.cloud }}.ts" --check
 
-  notify-slack:
+  # Slack hears when the sweep starts failing, not every hour it stays red.
+  newly-failing:
     needs: sweep
     if: ${{ !cancelled() && needs.sweep.result == 'failure' }}
+    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-4vcpu' }}
+    permissions:
+      actions: read
+    outputs:
+      notify: ${{ steps.previous.outputs.notify }}
+    steps:
+      - name: Read the previous run's conclusion
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci-resource-sweep.yml/runs?status=completed&per_page=1" |
+            jq -r '.workflow_runs[0].conclusion // ""')
+          echo "Previous run: ${previous:-none}"
+          echo "notify=$([ "$previous" = failure ] && echo false || echo true)" >> "$GITHUB_OUTPUT"
+
+  notify-slack:
+    needs: newly-failing
+    if: ${{ !cancelled() && needs.newly-failing.outputs.notify == 'true' }}
     permissions: {}
     uses: ./.github/workflows/notify-slack.yml
     with:

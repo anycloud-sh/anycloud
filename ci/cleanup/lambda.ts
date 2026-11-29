@@ -3,19 +3,18 @@
  * Cleanup orphaned Lambda resources
  *
  * This script is called by CI before and after Lambda integration test suites
- * to clean up any orphaned resources from previous failed test runs.
+ * to clean up any orphaned resources from previous failed test runs. Lambda
+ * has one fixed endpoint, so the runner has a single unit.
  *
- * Single fixed endpoint with a bounded per-request timeout, so it does not use
- * the shared region fan-out runner.
- *
- * Usage: npx tsx ci/cleanup/lambda.ts (add --check to only report, and fail
- *        on, what the sweep would reclaim)
+ * Usage: npx tsx ci/cleanup/lambda.ts (see ./policy.ts for --test-apis-only
+ *        and --check)
  */
 
 import { Lambda } from '../../src/api/services/gateways/lambda';
 import { completeCloudConfig } from '../../src/shared/cloud-config.js';
 import { CloudConfig, CloudType } from '../../src/shared/cloud.js';
-import { CI_RESOURCE_SWEEP_CHECK, CI_RESOURCE_SWEEP_POLICY } from './policy';
+import { CI_CLEANUP } from './policy';
+import { runCloudCleanup } from './runner';
 
 async function main() {
   if (!process.env.LAMBDA_API_KEY) {
@@ -25,41 +24,26 @@ async function main() {
     process.exit(1);
   }
 
+  const region = process.env.LAMBDA_REGION || 'us-east-2';
   const testConfig: CloudConfig = {
     cloudProvider: CloudType.Lambda,
     credentials: {
       apiKey: process.env.LAMBDA_API_KEY,
     },
-    region: process.env.LAMBDA_REGION || 'us-east-2',
+    region,
     vmType: 'cpu_4x_general',
   };
 
-  console.log('Running Lambda cleanup...');
-  const lambda = new Lambda(completeCloudConfig(testConfig));
-  const result = await lambda.sweeper().sweepResources({
-    policy: CI_RESOURCE_SWEEP_POLICY,
-    dryRun: CI_RESOURCE_SWEEP_CHECK,
+  await runCloudCleanup({
+    cloud: 'Lambda',
+    units: [region],
+    cleanupUnit: () =>
+      new Lambda(completeCloudConfig(testConfig)).sweeper().sweepResources({
+        policy: CI_CLEANUP.policy,
+        dryRun: CI_CLEANUP.check,
+      }),
+    check: CI_CLEANUP.check,
   });
-  console.log(
-    `Cleanup complete: ${CI_RESOURCE_SWEEP_CHECK ? 'found' : 'removed'} ${result.vmIds.length} VMs`,
-  );
-
-  if (result.errors.length > 0) {
-    console.log(
-      `Warning: ${result.errors.length} errors occurred during cleanup:`,
-    );
-    result.errors.forEach((err) => {
-      console.log(`  - ${err.resourceType} ${err.resourceId}: ${err.error}`);
-    });
-  }
-
-  if (CI_RESOURCE_SWEEP_CHECK && result.vmIds.length > 0) {
-    console.error(
-      `::error::Lambda: test VMs the sweep should have reclaimed are still there: ${result.vmIds.join(', ')}`,
-    );
-    process.exit(1);
-  }
-  process.exit(0);
 }
 
 main().catch((error) => {

@@ -228,17 +228,22 @@ describe("CI's GCP account on the published Anycloud role and CI's own role", ()
 
 describe('every job holding the GCP key binds the roles before using it', () => {
   type Step = { id?: string; run?: string; env?: object; uses?: string };
-  const jobs = readdirSync('.github/workflows').flatMap((file) =>
-    Object.entries(
-      (
-        loadYaml(readFileSync(`.github/workflows/${file}`, 'utf8')) as {
-          jobs: Record<string, { env?: object; steps?: Step[] }>;
-        }
-      ).jobs,
+  const jobs = readdirSync('.github/workflows')
+    .flatMap((file) =>
+      Object.entries(
+        (
+          loadYaml(readFileSync(`.github/workflows/${file}`, 'utf8')) as {
+            jobs: Record<string, { env?: object; steps?: Step[] }>;
+          }
+        ).jobs,
+      )
+        .filter(([, job]) => JSON.stringify(job).includes('GCP_PRIVATE_KEY'))
+        .map(([name, job]) => [`${file} ${name}`, job.steps ?? []] as const),
     )
-      .filter(([, job]) => JSON.stringify(job).includes('GCP_PRIVATE_KEY'))
-      .map(([name, job]) => [`${file} ${name}`, job.steps ?? []] as const),
-  );
+    // The hourly sweep only lists and deletes, which the roles already bound
+    // allow; binding there would prune unlisted permissions from in-flight
+    // branches every hour.
+    .filter(([name]) => name !== 'ci-resource-sweep.yml sweep');
 
   it('finds them', () => expect(jobs.length).toBeGreaterThan(15));
 

@@ -35,6 +35,7 @@ const HOSTED_FALLBACKS: Record<string, Record<string, string>> = {
   },
   'ci-resource-sweep.yml': {
     sweep: "'ubuntu-latest'",
+    'newly-failing': "'ubuntu-latest'",
     'notify-slack': 'reusable:notify-slack.yml',
   },
   'cloudflare-ips.yml': { check: "'ubuntu-latest'" },
