@@ -303,7 +303,14 @@ function parseVMStatus(
     AzurePowerState.Deallocating,
     'unknown',
   ]);
-  if (powerState !== null && transientStates.has(powerState)) {
+  // A new v6 or v7 VM can read stopped while Azure is still creating it.
+  const inProgress =
+    provisioningState === 'creating' || provisioningState === 'updating';
+  if (
+    powerState !== null &&
+    (transientStates.has(powerState) ||
+      (inProgress && powerState === AzurePowerState.Stopped))
+  ) {
     return {
       status: VMStatus.Waiting,
       message: null,
@@ -328,7 +335,7 @@ function parseVMStatus(
   if (powerState !== null) {
     return {
       status: VMStatus.Failed,
-      message: `powerState=${powerState}`,
+      message: `powerState=${powerState}, provisioningState=${provisioningState}`,
       powerState,
       provisioningState,
       provisioningErrorCode,
