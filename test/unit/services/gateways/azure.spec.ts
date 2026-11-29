@@ -1036,6 +1036,43 @@ describe('Azure network security groups', () => {
     );
   });
 
+  it('reads the region again once a create finds its group gone', async () => {
+    const network = {
+      networkSecurityGroups: {
+        get: vi.fn().mockResolvedValue({ id: '/test/shared-nsg' }),
+      },
+      virtualNetworks: vnetClient(),
+      subnets: { get: vi.fn().mockResolvedValue({}) },
+    };
+    const resources = {
+      resourceGroups: { get: vi.fn().mockResolvedValue({}) },
+      providers: {
+        get: vi.fn().mockResolvedValue({ registrationState: 'Registered' }),
+      },
+    };
+    const prepare = (job: string) =>
+      jobGateway(network, resources).prepareNetwork!(
+        buildJobIngressSpec(),
+        job,
+        '0.0.0-test',
+        'test-user',
+      );
+
+    await prepare('job-1');
+    // Someone deleted the region's group after job-1.
+    network.virtualNetworks.beginCreateOrUpdate.mockRejectedValueOnce({
+      statusCode: 404,
+      code: 'ResourceGroupNotFound',
+    });
+    await expect(prepare('job-2')).rejects.toMatchObject({
+      code: 'ResourceGroupNotFound',
+    });
+    await prepare('job-3');
+
+    expect(resources.resourceGroups.get).toHaveBeenCalledTimes(2);
+    expect(network.networkSecurityGroups.get).toHaveBeenCalledTimes(2);
+  });
+
   it("creates a Job's VNet while its NSG is still being read", async () => {
     let nsgRead!: (nsg: object) => void;
     const beginCreateOrUpdate = vi.fn();

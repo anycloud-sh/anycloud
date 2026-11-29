@@ -1340,15 +1340,17 @@ export class Azure {
         ]),
     );
 
-    const vmNetwork = await this.upsertVMNetwork(
-      vmId,
-      ipWhitelist,
-      workloadId,
-      vnetInfo.subnet,
-      version,
-      userId,
-      params.resourceScope,
-      params.ingressSpec,
+    const vmNetwork = await this.forgetRegionalWhenMissing(() =>
+      this.upsertVMNetwork(
+        vmId,
+        ipWhitelist,
+        workloadId,
+        vnetInfo.subnet,
+        version,
+        userId,
+        params.resourceScope,
+        params.ingressSpec,
+      ),
     );
     const { publicKey } = this.generateSSHKeyPair();
     const vmParameters = this.getVmParams(
@@ -1625,7 +1627,9 @@ export class Azure {
         ),
       ),
       launchStep(id, 'VNet', () =>
-        this.upsertVNet(id, version, userId, resourceScope),
+        this.forgetRegionalWhenMissing(() =>
+          this.upsertVNet(id, version, userId, resourceScope),
+        ),
       ),
     ]);
     return undefined;
@@ -2925,6 +2929,26 @@ export class Azure {
 
   private regionalCacheKey(): string {
     return `${this.azConfig.credentials.subscriptionId}/${this.resourceGroup}`;
+  }
+
+  /**
+   * Run a create that needs the cached group or shared NSG; if Azure says
+   * either is gone, forget both so the next Job makes them again instead of
+   * failing until the cache expires.
+   */
+  private async forgetRegionalWhenMissing<T>(run: () => Promise<T>) {
+    try {
+      return await run();
+    } catch (error) {
+      if (
+        isAzureNotFound(error) ||
+        (error as { code?: string })?.code === 'InvalidResourceReference'
+      ) {
+        regionalReady.delete(this.regionalCacheKey());
+        sharedNsgReady.delete(this.regionalCacheKey());
+      }
+      throw error;
+    }
   }
 
   private ensureStorageInfrastructure(): Promise<void> {
