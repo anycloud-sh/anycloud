@@ -114,7 +114,10 @@ import {
 } from '../../../shared/utils.js';
 import { AzureQuotaProvider } from '../quota/azure.js';
 import type { PipelinePolicy } from '@azure/core-rest-pipeline';
-import { armClientOptions } from '../azure-client-options.js';
+import {
+  armClientOptions,
+  armFastPollClientOptions,
+} from '../azure-client-options.js';
 import { retryAfterMs } from '../../../shared/retry-after.js';
 import { CandidatePreflightCache } from '../candidate-preflight-cache.js';
 import { storageCoordinationKey } from './storage-coordinator.js';
@@ -208,6 +211,24 @@ class AzureVMStatusError extends Error {
     this.provisioningState = parsed.provisioningState;
     this.provisioningErrorCode = parsed.provisioningErrorCode;
     this.statusMessage = parsed.message;
+  }
+}
+
+/** One step of a VM's launch, logged with its seconds. */
+async function launchStep<T>(
+  id: string,
+  step: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const start = Date.now();
+  try {
+    return await run();
+  } finally {
+    log.info('Azure launch step', {
+      id,
+      step,
+      seconds: (Date.now() - start) / 1000,
+    });
   }
 }
 
@@ -361,6 +382,23 @@ const storageAccountKeys = new Map<string, MemoizeAsyncTtlEntry<string>>();
 export function resetAzureStorageAccountCacheForTests(): void {
   storageAccountLookups.clear();
   storageAccountKeys.clear();
+}
+
+// The API builds a gateway per Job, so a region's group, provider
+// registrations and shared NSG are kept for the process, per subscription and
+// region, rather than read again before every launch. Bounded, since anyone
+// may delete them.
+const AZURE_REGIONAL_READY_TTL_MS = 15 * 60 * 1000;
+const regionalReady = new Map<string, MemoizeAsyncTtlEntry<void>>();
+const sharedNsgReady = new Map<
+  string,
+  MemoizeAsyncTtlEntry<NetworkSecurityGroup>
+>();
+
+/** Test-only: clear the process-wide regional caches. */
+export function resetAzureRegionalCacheForTests(): void {
+  regionalReady.clear();
+  sharedNsgReady.clear();
 }
 const AZURE_SHARED_KEY_DISABLED = 'AZURE_SHARED_KEY_DISABLED';
 
@@ -634,8 +672,6 @@ function storageAccountTypeForDiskTier(
 
 export class Azure {
   type: CloudType;
-  /** The region's shared public-SSH NSG, made once per gateway. */
-  private sharedNsgReady = new Map<string, Promise<NetworkSecurityGroup>>();
   vmType: string;
   region: string;
   spot?: boolean;
@@ -657,10 +693,7 @@ export class Azure {
   private sweeperProvider?: CloudResourceSweeper;
   private apiOwnershipProvider?: CloudApiOwnership;
   private catalogOverlay: CatalogOverlayProvider | null | undefined;
-  private initializationInFlight = new Map<
-    'regional' | 'storage',
-    Promise<void>
-  >();
+  private initializationInFlight = new Map<'storage', Promise<void>>();
 
   constructor(
     azConfig: ResolvedCloudConfig,
@@ -1236,7 +1269,6 @@ export class Azure {
     } = params;
     const spot = this.spot;
 
-    const vmStartTime = Date.now();
     this.initializeClients();
     // VMs get no identity: same-account Buckets sync with minted container
     // SAS tokens (RFC 0047), so a VM needs only compute and network setup.
@@ -1296,26 +1328,29 @@ export class Azure {
 
     // Get image ID and VNet info in parallel. Community-gallery images have no
     // marketplace image version to list, so imageId is null for them.
-    const prepStartTime = Date.now();
-    const [imageId, vnetInfo] = await Promise.all([
-      isAzureCommunityGalleryImage(baseImageProps)
-        ? Promise.resolve(null)
-        : this.getImageId(baseImageProps),
-      this.getVnetInfo(workloadId),
-    ]);
-    log.info(
-      `[${vmId}] Image + VNet lookup took ${((Date.now() - prepStartTime) / 60000).toFixed(2)}min`,
+    const [imageId, vnetInfo] = await launchStep(
+      vmId,
+      'image and VNet lookup',
+      () =>
+        Promise.all([
+          isAzureCommunityGalleryImage(baseImageProps)
+            ? Promise.resolve(null)
+            : this.getImageId(baseImageProps),
+          this.getVnetInfo(workloadId),
+        ]),
     );
 
-    const vmNetwork = await this.upsertVMNetwork(
-      vmId,
-      ipWhitelist,
-      workloadId,
-      vnetInfo.subnet,
-      version,
-      userId,
-      params.resourceScope,
-      params.ingressSpec,
+    const vmNetwork = await this.forgetRegionalWhenMissing(() =>
+      this.upsertVMNetwork(
+        vmId,
+        ipWhitelist,
+        workloadId,
+        vnetInfo.subnet,
+        version,
+        userId,
+        params.resourceScope,
+        params.ingressSpec,
+      ),
     );
     const { publicKey } = this.generateSSHKeyPair();
     const vmParameters = this.getVmParams(
@@ -1339,10 +1374,12 @@ export class Azure {
     // Azure's pollUntilDone() can hang indefinitely on spot VMs. Instead, we
     // poll VM status ourselves (same pattern as AWS/GCP) via checkVMStatus below.
     try {
-      await this.computeClient.virtualMachines.beginCreateOrUpdate(
-        this.resourceGroup,
-        vmId,
-        vmParameters,
+      await launchStep(vmId, 'VM request', () =>
+        this.computeClient.virtualMachines.beginCreateOrUpdate(
+          this.resourceGroup,
+          vmId,
+          vmParameters,
+        ),
       );
     } catch (error: any) {
       // PropertyChangeNotAllowed = concurrent creation — another attempt is
@@ -1397,15 +1434,11 @@ export class Azure {
       throw error;
     }
 
-    log.info(
-      `[${vmId}] VM creation (Azure API) took ${((Date.now() - ipPollStartTime) / 60000).toFixed(2)}min`,
-    );
-    log.info(
-      `[${vmId}] VM ready polling took ${((Date.now() - ipPollStartTime) / 60000).toFixed(2)}min`,
-    );
-    log.info(
-      `[${vmId}] Total newVM time: ${((Date.now() - vmStartTime) / 60000).toFixed(2)}min`,
-    );
+    log.info('Azure launch step', {
+      id: vmId,
+      step: 'VM running with an IP',
+      seconds: (Date.now() - ipPollStartTime) / 1000,
+    });
     await this.tagOsDisk(vmId, vmParameters.tags);
     const publicIpAddress = result.ip!;
     const privateIpAddress =
@@ -1581,15 +1614,24 @@ export class Azure {
     userId: string,
     resourceScope?: CloudResourceScope,
   ): Promise<undefined> {
-    await this.upsertNetworkSecurityGroup(
-      [],
-      id,
-      version,
-      userId,
-      spec,
-      resourceScope,
-    );
-    await this.upsertVNet(id, version, userId, resourceScope);
+    // The NIC joins them; neither refers to the other.
+    await Promise.all([
+      launchStep(id, 'NSG', () =>
+        this.upsertNetworkSecurityGroup(
+          [],
+          id,
+          version,
+          userId,
+          spec,
+          resourceScope,
+        ),
+      ),
+      launchStep(id, 'VNet', () =>
+        this.forgetRegionalWhenMissing(() =>
+          this.upsertVNet(id, version, userId, resourceScope),
+        ),
+      ),
+    ]);
     return undefined;
   }
 
@@ -2856,10 +2898,11 @@ export class Azure {
       this.azConfig.credentials.subscriptionId,
       clientOptions,
     );
+    // A launch waits on its VNet, public IP and NIC.
     this.networkClient ??= createAzureNetworkManagementClient(
       credentials,
       this.azConfig.credentials.subscriptionId,
-      clientOptions,
+      armFastPollClientOptions(clientOptions),
     );
     this.storageClient ??= createAzureStorageManagementClient(
       credentials,
@@ -2870,13 +2913,42 @@ export class Azure {
 
   private ensureRegionalInfrastructure(): Promise<void> {
     this.initializeClients();
-    return memoizeAsync(this.initializationInFlight, 'regional', async () => {
-      await this.upsertResourceGroup();
-      await this.registerResourceProviders([
-        'Microsoft.Compute',
-        'Microsoft.Network',
-      ]);
-    });
+    return memoizeAsyncTtl(
+      regionalReady,
+      this.regionalCacheKey(),
+      async () => {
+        await this.upsertResourceGroup();
+        await this.registerResourceProviders([
+          'Microsoft.Compute',
+          'Microsoft.Network',
+        ]);
+      },
+      { ttlMs: AZURE_REGIONAL_READY_TTL_MS },
+    );
+  }
+
+  private regionalCacheKey(): string {
+    return `${this.azConfig.credentials.subscriptionId}/${this.resourceGroup}`;
+  }
+
+  /**
+   * Run a create that needs the cached group or shared NSG; if Azure says
+   * either is gone, forget both so the next Job makes them again instead of
+   * failing until the cache expires.
+   */
+  private async forgetRegionalWhenMissing<T>(run: () => Promise<T>) {
+    try {
+      return await run();
+    } catch (error) {
+      if (
+        isAzureNotFound(error) ||
+        (error as { code?: string })?.code === 'InvalidResourceReference'
+      ) {
+        regionalReady.delete(this.regionalCacheKey());
+        sharedNsgReady.delete(this.regionalCacheKey());
+      }
+      throw error;
+    }
   }
 
   private ensureStorageInfrastructure(): Promise<void> {
@@ -3388,20 +3460,21 @@ export class Azure {
     resourceScope?: CloudResourceScope,
     ingressSpec?: IngressSpec,
   ) {
-    const startTime = Date.now();
     // Create Public IP and get NSG in parallel (NSG should already exist from
     // upsertFirewall / prepareNetwork). Pass the caller's exact ingress intent:
     // a resource-scoped NSG reconciles its rule set here, so re-deriving the
     // default job spec would append a public SSH rule that the prepared NSG
     // never asked for — and renumber it onto an already-used priority.
     const [publicIPInfo, networkSecurityGroupInfo] = await Promise.all([
-      this.upsertPublicIP(
-        vmId,
-        this.resourceGroup,
-        id,
-        version,
-        userId,
-        resourceScope,
+      launchStep(vmId, 'public IP', () =>
+        this.upsertPublicIP(
+          vmId,
+          this.resourceGroup,
+          id,
+          version,
+          userId,
+          resourceScope,
+        ),
       ),
       this.upsertNetworkSecurityGroup(
         ipWhiteList,
@@ -3412,23 +3485,18 @@ export class Azure {
         resourceScope,
       ),
     ]);
-    log.info(
-      `[${vmId}] Public IP + NSG lookup took ${((Date.now() - startTime) / 60000).toFixed(2)}min`,
-    );
     // NIC depends on both Public IP and NSG
-    const nicStartTime = Date.now();
-    const nicInfo = await this.upsertNIC(
-      vmId,
-      subnetInfo,
-      publicIPInfo,
-      networkSecurityGroupInfo,
-      id,
-      version,
-      userId,
-      resourceScope,
-    );
-    log.info(
-      `[${vmId}] NIC creation took ${((Date.now() - nicStartTime) / 60000).toFixed(2)}min`,
+    const nicInfo = await launchStep(vmId, 'NIC', () =>
+      this.upsertNIC(
+        vmId,
+        subnetInfo,
+        publicIPInfo,
+        networkSecurityGroupInfo,
+        id,
+        version,
+        userId,
+        resourceScope,
+      ),
     );
     return {
       publicIPInfo: publicIPInfo,
@@ -3653,8 +3721,11 @@ export class Azure {
   ): Promise<NetworkSecurityGroup> {
     // Concurrent first launches in a region make the shared NSG once.
     if (!resourceScope && isSharedJobIngress(spec)) {
-      return memoizeAsync(this.sharedNsgReady, this.resourceGroup, () =>
-        this.upsertNsg(ipWhiteList, id, version, userId, spec),
+      return memoizeAsyncTtl(
+        sharedNsgReady,
+        this.regionalCacheKey(),
+        () => this.upsertNsg(ipWhiteList, id, version, userId, spec),
+        { ttlMs: AZURE_REGIONAL_READY_TTL_MS },
       );
     }
     return this.upsertNsg(

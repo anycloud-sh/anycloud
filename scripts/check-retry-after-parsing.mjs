@@ -24,6 +24,10 @@ const ALLOWED = new Map([
   ['src/api/rpc/bucket-metadata.ts', 'sends the header'],
   ['src/shared/services/api-client/outage.ts', 'echoes it as a diagnostic'],
   ['src/api/services/gateways/github.ts', 'reads its presence as a rate limit'],
+  [
+    'src/api/services/azure-client-options.ts',
+    'rewrites it for the SDK poller',
+  ],
 ]);
 
 export function validateRetryAfterParsing(files) {

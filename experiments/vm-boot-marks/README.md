@@ -8,8 +8,10 @@
   GCP's stall to its serial console, and run 45242641541 (`aed67c660`)
   measured that cut, interleaved, ten Jobs per arm. Runs 46196339373 and
   46198124284 (2026-11-28) re-measured on today's runner types, with the
-  launch. Every run gave marks from all its Jobs and confirmed cleanup. The
-  results are below.
+  launch. Runs 46232792188 and 46235597993 (`a7560a9b6`, 2026-11-29) measured Azure's
+  launch cut against its baseline and a 1 TB disk for the pull, interleaved,
+  ten Jobs per arm. Every run gave marks from all its Jobs and confirmed cleanup.
+  The results are below.
 - Decision record: backmesh/backmesh#97, row C14. A backmesh runner's
   queued→first step is 44 s against GitHub's 4 s; 18–22 s of it is between
   the runner VM's kernel start and its container's start, and nothing split
@@ -18,15 +20,17 @@
 - Run: `experiments/vm-boot-marks/run.ts` through the
   [Spike workflow](../../.github/workflows/spike.yml), with `arguments` `[]`
   and `cleanup_arguments` `["cleanup"]`. `["run", "<target>", ...]` runs only
-  the named targets (`aws`, `aws-od`, `gcp`, `azure`, `cobalt`); `--count=N`
+  the named targets (`aws`, `aws-od`, `gcp`, `azure`, `cobalt`, and `ap20`,
+  `ap30` and `cp30`: `azure` on a 512 GB or 1 TB disk and `cobalt` on 1 TB);
+  `--count=N`
   sets the Jobs per
   target (default 5). `--rounds=R` runs R rounds
   of them. `--baseline` also builds this checkout with `baseline.patch`
-  applied, which removes the cut under test: now the serial-console cut
-  (`492cc664e`). It runs that API beside the branch's and alternates each
+  applied, which removes the cut under test: now Azure's launch cut
+  (`f4f23ec87`). It runs that API beside the branch's and alternates each
   round's submissions between the two, so both arms meet the same cloud at
   the same time. Regenerate the patch for each cut:
-  `git diff HEAD <cut>~1 -- src/api/services/job-host.ts`.
+  `git diff HEAD <cut>~1 -- <the cut's files>`.
   `["diagnose", "gcp"]` holds three `ubuntu:24.04` Jobs running and saves
   each host's systemd ordering, critical chains, journal, pressure and disk
   counters, PID 1's counters and what writes to the serial console
@@ -40,13 +44,15 @@ runner image of backmesh v0.7.3-rc.3, with Rust preinstalled (1,000 MB of
 zstd layers for amd64, 863 MB for arm64, pinned by digest), `--host-docker`,
 100 GB disk, `--max-retries 0`.
 
-| Target   | VM types, in order                                       | Regions                         | Disk                             |
-| -------- | -------------------------------------------------------- | ------------------------------- | -------------------------------- |
-| `aws`    | spot `m8a`, `m8i`, `m7a`, `m7i`, `m6a` (`xlarge`)        | us-east-1, us-east-2, us-west-2 | gp3, 4,000 IOPS, 500 MiB/s       |
-| `aws-od` | on-demand `m8a.xlarge`                                   | us-east-1, us-east-2, us-west-2 | gp3, 4,000 IOPS, 500 MiB/s       |
-| `gcp`    | spot `c4d-standard-4`, `n2-standard-4`, `n2d-standard-4` | us-east4, us-central1           | Hyperdisk, 3,000 IOPS, 750 MiB/s |
-| `azure`  | on-demand `Standard_D4s_v5`                              | centralus                       | Premium SSD P10                  |
-| `cobalt` | on-demand `Standard_D4ps_v6` (arm64)                     | eastus2                         | Premium SSD P10                  |
+| Target         | VM types, in order                                       | Regions                         | Disk                                 |
+| -------------- | -------------------------------------------------------- | ------------------------------- | ------------------------------------ |
+| `aws`          | spot `m8a`, `m8i`, `m7a`, `m7i`, `m6a` (`xlarge`)        | us-east-1, us-east-2, us-west-2 | gp3, 4,000 IOPS, 500 MiB/s           |
+| `aws-od`       | on-demand `m8a.xlarge`                                   | us-east-1, us-east-2, us-west-2 | gp3, 4,000 IOPS, 500 MiB/s           |
+| `gcp`          | spot `c4d-standard-4`, `n2-standard-4`, `n2d-standard-4` | us-east4, us-central1           | Hyperdisk, 3,000 IOPS, 750 MiB/s     |
+| `azure`        | on-demand `Standard_D4s_v5`                              | centralus                       | Premium SSD P10                      |
+| `cobalt`       | on-demand `Standard_D4ps_v6` (arm64)                     | eastus2                         | Premium SSD P10                      |
+| `ap20`, `ap30` | as `azure`                                               | centralus                       | Premium SSD P20 (512 GB), P30 (1 TB) |
+| `cp30`         | as `cobalt`                                              | eastus2                         | Premium SSD P30 (1 TB)               |
 
 Azure runs on our own subscription (`azure_subscription` `own`), whose quota
 allows these: none for `Dadsv5`, 10 vCPUs of `DSv5` in centralus and 32 of
@@ -301,12 +307,93 @@ It is bound by the `pd-standard` disk, whose default is a separate decision.
 The rule exists only in GCP's image, so on AWS and Azure the `rm -f` finds
 nothing and the run leaves them out.
 
+## Result: Azure's launch and pull, 2026-11-29
+
+Run 46232792188 (`a7560a9b6`, `["run", "azure", "cobalt", "cp30",
+"--count=1", "--rounds=10", "--baseline"]`, our own subscription) ran each
+target beside `baseline.patch`, alternating submissions, ten rounds of one
+Job per arm. `cp30` is `cobalt` on a 1 TB Premium SSD (P30: 5,000 IOPS, 200
+MB/s) instead of 100 GB (P10: 500 IOPS, 100 MB/s). Every Job landed on its
+type, gave marks and completed, and cleanup left 0 VMs. Both arms log each
+launch step's seconds (`Azure launch step` in `api.log`).
+
+### The launch
+
+The cut (`f4f23ec87`) caps a long-running operation's poll interval at 1 s
+for the Network client, prepares a Job's NSG and VNet together, and keeps the
+region's resource group, provider registrations and shared NSG for 15 minutes
+across Jobs. Medians (range) of ten Jobs, in seconds:
+
+| Step                        | `D4s_v5` baseline  | `D4s_v5` cut     | Cobalt baseline   | Cobalt cut       |
+| --------------------------- | ------------------ | ---------------- | ----------------- | ---------------- |
+| NSG (regional reads)        | 2.3 (1.7–3.6)      | 0.0 (0–2.8)      | 2.6 (1.9–3.5)     | 0.0 (0–3.3)      |
+| VNet                        | 21.3 (21.2–21.4)   | 3.8 (2.8–6.3)    | 21.5 (21.1–21.9)  | 6.0 (4.5–9.0)    |
+| public IP                   | 3.1                | 3.4              | 3.2               | 2.2              |
+| NIC                         | 2.8                | 1.4              | 1.1               | 1.2              |
+| **submit → launch request** | 29.8 (27.7–31.0)   | 9.3 (7.9–10.9)   | 29.9 (28.0–31.3)  | 10.6 (8.7–13.1)  |
+| launch request → kernel     | 12.5               | 12.8             | 13.0              | 15.4             |
+| **submit → container**      | 106.9 (93.9–110.0) | 90.0 (83.9–97.1) | 91.5 (77.9–102.5) | 73.0 (62.5–91.6) |
+
+- **The VNet was the 29 s.** It took 21.3–21.5 s on every Job, ranges
+  under 1 s wide, as if the SDK's poller waited out two 10 s `Retry-After`s
+  from the Network resource provider for a VNet ready in 2–4 s (the run
+  didn't log the headers). Each Job's gateway also read the resource group, two
+  provider registrations and the shared NSG again (2.3 s).
+- Submit → launch request fell by 20.5 s on `D4s_v5` and 19.3 s on Cobalt
+  (Mann–Whitney U=0, p=0.0002 each), and submit → container by 16.9 s and
+  18.5 s (U=1, p=0.0002; U=8, p=0.0015). `cp30`, with the same cut, fell from
+  86.4 to 67.7 s (U=0).
+- Not cut: the VNet's 4–6 s and then the public IP's 2–3 s run one after the
+  other; the VNet is still one per Job, which keeps Jobs' VMs apart.
+  `D4s_v5`'s kernel to container start was 2.6 s slower in the cut's arm
+  (U=9, p=0.002) with no change in its pull's fetch or sync, and Cobalt's
+  launch request to kernel 2.4 s slower (U=9, p=0.002); neither step changed
+  code.
+
+### The pull and the disk
+
+A temporary change in `a7560a9b6`, not shipped, recorded the stores' disk
+counters over the pull. Medians over both arms' 20 Jobs, in seconds or as
+labelled:
+
+| Target               | Pull (s) | Written | Write MB/s | Writes/s | Disk busy | Kernel to container |
+| -------------------- | -------- | ------- | ---------- | -------- | --------- | ------------------- |
+| `D4s_v5`, P10        | 51.1     | 4.5 GB  | 89         | 650      | 96%       | 66.6                |
+| Cobalt, P10          | 33.9     | 4.4 GB  | 127        | 430      | 97%       | 46.4                |
+| Cobalt, P30 (`cp30`) | 24.9     | 4.4 GB  | 177        | 500      | 94%       | 42.2                |
+
+- **The pull is bound by the disk's throughput, not its IOPS.** It fetches
+  1.0 GB (0.9 GB on arm64) but writes 4.4–4.5 GB: the compressed layers into
+  containerd's content store and the unpacked files into the snapshots, then
+  `sync`. Writes average 140–360 KB, so 430–650 a second fill the disk at
+  89 MB/s on `D4s_v5` (P10's cap is 100 MB/s) and 177 MB/s on P30 (cap 200),
+  busy 94–97% of the pull.
+- P30 cut Cobalt's pull by 9.0 s (U=4, p<0.0001) but its kernel to
+  container start only by 4.2 s (U=82, p=0.001): the pull now ends nearer
+  the user data's other steps. Cobalt's P10 already writes at 127 MB/s,
+  above P10's 100 MB/s cap, likely its credit-based burst.
+- **`D4s_v5` on P30.** Run 46235597993 (`a7560a9b6`, `["run", "azure",
+"ap30", "--count=1", "--rounds=10"]`, with the launch cut, no baseline)
+  ran `azure` and `ap30` interleaved, ten rounds; our `DSv5` quota fits two
+  of these VMs at once. Every Job gave marks and completed, and cleanup left
+  0 VMs. P30 wrote at 164 MB/s against P10's 96 and cut the pull from 45.3
+  to 27.3 s (U=0, p=0.0002), kernel to container start from 60.6 to 47.6 s
+  (U=7, p=0.001) and submit to container start from 82.5 to 70.6 s (U=9,
+  p=0.002).
+
 ## Cost
 
 About $1 a run of fifteen 4-vCPU VMs, each up for 2–5 minutes, at on-demand
 prices of $0.17–0.20 an hour. The interleaved run's 40 VMs cost about $3,
 the serial-console A/B's 20 about $1.50, and the diagnose runs' 10 under $1.
-The 2026-11-28 runs' 50 VMs, each up for 2–4 minutes, cost under $1.
+The 2026-11-28 runs' 50 VMs, each up for 2–4 minutes, cost under $1. Run
+46232792188's 60 VMs, each up for 2–4 minutes, cost about $1, and its P30
+disks about $3 more, as Azure bills a managed disk by the hour. Run
+46235597993's 20 VMs cost under $1 and its P30s about $2.
+
+A Job's disk, at Azure's list prices (East US 2, pay as you go, by the hour): P10
+(100 GB) $0.027 an hour, P20 (512 GB) $0.10, P30 (1 TB) $0.185, against $0.19
+for a `D4s_v5`. P30 would add about $0.16 to a Job of up to an hour.
 
 ## Cleanup
 
