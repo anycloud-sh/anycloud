@@ -75,7 +75,15 @@ const azureEnv = () => ({
   AZURE_DIRECTORY_ID: required('AZURE_TENANT_ID'),
 });
 
-type Target = 'aws' | 'aws-od' | 'gcp' | 'azure' | 'cobalt';
+type Target =
+  | 'aws'
+  | 'aws-od'
+  | 'gcp'
+  | 'azure'
+  | 'azure-p20'
+  | 'azure-p30'
+  | 'cobalt'
+  | 'cobalt-p30';
 type Provider = 'aws' | 'gcp' | 'azure';
 /**
  * backmesh's 4-vCPU runners (src/runners/classes.ts, runner-jobs.ts): spot on
@@ -90,6 +98,8 @@ const TARGETS: Record<
     vmTypes: string[];
     regions: string;
     options: string[];
+    /** 100 GB unless set: on Azure, its Premium SSD's size picks its tier. */
+    diskSizeGb?: number;
     env: () => object;
   }
 > = {
@@ -137,11 +147,37 @@ const TARGETS: Record<
     options: [],
     env: azureEnv,
   },
+  // Premium SSD P20 (512 GB: 2,300 IOPS, 150 MB/s) and P30 (1 TB: 5,000
+  // IOPS, 200 MB/s) against P10's 500 IOPS and 100 MB/s.
+  'azure-p20': {
+    provider: 'azure',
+    vmTypes: ['Standard_D4s_v5'],
+    regions: 'centralus',
+    options: [],
+    diskSizeGb: 512,
+    env: azureEnv,
+  },
+  'azure-p30': {
+    provider: 'azure',
+    vmTypes: ['Standard_D4s_v5'],
+    regions: 'centralus',
+    options: [],
+    diskSizeGb: 1024,
+    env: azureEnv,
+  },
   cobalt: {
     provider: 'azure',
     vmTypes: ['Standard_D4ps_v6'],
     regions: 'eastus2',
     options: [],
+    env: azureEnv,
+  },
+  'cobalt-p30': {
+    provider: 'azure',
+    vmTypes: ['Standard_D4ps_v6'],
+    regions: 'eastus2',
+    options: [],
+    diskSizeGb: 1024,
     env: azureEnv,
   },
 };
@@ -524,7 +560,7 @@ function submit(
     spec.regions,
     ...spec.vmTypes.flatMap((vmType) => ['--vm-type', vmType]),
     '--disk-size',
-    '100',
+    String(spec.diskSizeGb ?? 100),
     ...spec.options,
     '--host-docker',
     '--shm-size',

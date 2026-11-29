@@ -397,11 +397,14 @@ transfer_pull() {
     { ${bootMark('pull-unpacked')}; sync; }
 }
 ${RX_BYTES_FUNCTION}
+# The stores' disk: writes, sectors written and ms busy (vm-boot-marks).
+ac_disk() { awk '{print $5, $7, $10}' "/sys/dev/block/$(findmnt -no MAJ:MIN -T /var/lib/containerd | tr -d " ")/stat"; }
 pull=
 if [ "$d" = 0 ] && stores_ready >>"$dir/docker-install.log" 2>&1 &&
   systemctl daemon-reload && systemctl start containerd; then
   ${bootMark('containerd-ready')}
   rx=$(ac_rx)
+  disk=$(ac_disk 2>/dev/null)
   ${bootMark('pull-start')}
   transfer_pull & pull=$!
 fi
@@ -431,6 +434,8 @@ if [ "$rc" != 0 ] && [ "$rc" != 124 ]; then
   done
 fi
 echo "pull-bytes $(($(ac_rx) - rx))" >> ${BOOT_MARKS_PATH}
+set -- $disk $(ac_disk 2>/dev/null)
+[ $# = 6 ] && printf 'pull-write-ios %s\npull-write-mb %s\npull-disk-busy-ms %s\n' $(($4 - $1)) $((($5 - $2) / 2048)) $(($6 - $3)) >> ${BOOT_MARKS_PATH}
 ${bootMark('pull-end')}
 echo $rc > "$dir/pull"`
     : ''

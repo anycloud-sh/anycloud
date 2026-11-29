@@ -1,39 +1,201 @@
-diff --git a/src/api/services/job-host.ts b/src/api/services/job-host.ts
-index 0fb5ddd59..5769025a9 100644
---- a/src/api/services/job-host.ts
-+++ b/src/api/services/job-host.ts
-@@ -168,14 +168,6 @@ const PRE_PULL_ATTEMPT_SECONDS = 300;
- /** Bounds the user data's unpigz install, short of waitForJobHostDocker's wait. */
- const JOB_HOST_UNPIGZ_SECONDS = 60;
- 
--/**
-- * GCP's Ubuntu image has rsyslog copy daemon and kernel logs to the serial
-- * console. Its 115200 baud then backs up systemd's own console writes, and
-- * systemd starts about one unit every 0.7 s until the console drains. bootcmd
-- * removes the rule before rsyslog starts; the journal keeps every message.
-- */
--const GCP_CONSOLE_LOG_RULE = '/etc/rsyslog.d/90-google.conf';
+diff --git a/src/api/services/azure-client-options.ts b/src/api/services/azure-client-options.ts
+index 877d77a4a..e2e1b3b20 100644
+--- a/src/api/services/azure-client-options.ts
++++ b/src/api/services/azure-client-options.ts
+@@ -28,43 +28,3 @@ export function armClientOptions(): CommonClientOptions {
+     additionalPolicies: [{ policy: requestTimeoutPolicy, position: 'perCall' }],
+   };
+ }
 -
- /** Apt's timers and unattended-upgrades, which compete with a Job at first boot. */
- const JOB_HOST_MASKED_UNITS = [
-   'apt-daily.timer',
-@@ -443,9 +435,8 @@ echo $rc > "$dir/pull"`
-  * cloud-init's network stage, before sshd and cloud-init's later stages. It
-  * adds the API's key for root, starts the host's preparation in its own unit
-  * (no default dependencies, so systemd starts it at once rather than after
-- * boot), keeps rsyslog off GCP's serial console (GCP_CONSOLE_LOG_RULE), and
-- * masks apt's timers, so initializeVM's first-boot settle is short. bootcmd
-- * runs on every boot; the preparation is idempotent.
-+ * boot), and masks apt's timers, so initializeVM's first-boot settle is
-+ * short. bootcmd runs on every boot; the preparation is idempotent.
-  */
- export function generateJobHostUserData(
-   sshKeys: SSHKeys,
-@@ -462,7 +453,6 @@ export function generateJobHostUserData(
-     'chmod 600 /root/.ssh/authorized_keys',
-     `echo ${script} | base64 -d | gunzip > /run/anycloud-prepare.sh`,
-     'systemd-run --no-block --unit=anycloud-prepare -p DefaultDependencies=no /bin/bash /run/anycloud-prepare.sh',
--    `rm -f ${GCP_CONSOLE_LOG_RULE}`,
-     `systemctl mask --now ${JOB_HOST_MASKED_UNITS.join(' ')}`,
-   ].join('; ');
-   return `#cloud-config\n${JSON.stringify({ bootcmd: [['sh', '-c', bootcmd]] })}\n`;
+-/**
+- * The longest a long-running operation's poll waits, in seconds. The SDK's
+- * poller sleeps for each poll response's `Retry-After`, and the Network
+- * resource provider asks for 10 s on a VNet or public IP that is done in 1
+- * or 2. A throttled (429) response keeps its own: the retry policy reads it.
+- */
+-const LRO_POLL_RETRY_AFTER_CAP_SECONDS = 1;
+-
+-const lroPollIntervalCapPolicy: PipelinePolicy = {
+-  name: 'anycloudArmLroPollIntervalCap',
+-  sendRequest: async (request, next) => {
+-    const response = await next(request);
+-    const seconds = Number(response.headers.get('retry-after'));
+-    if (
+-      response.status < 300 &&
+-      Number.isFinite(seconds) &&
+-      seconds > LRO_POLL_RETRY_AFTER_CAP_SECONDS
+-    ) {
+-      response.headers.set(
+-        'retry-after',
+-        String(LRO_POLL_RETRY_AFTER_CAP_SECONDS),
+-      );
+-    }
+-    return response;
+-  },
+-};
+-
+-/** armClientOptions, with each long-running operation polled at least once a second. */
+-export function armFastPollClientOptions(
+-  options: CommonClientOptions,
+-): CommonClientOptions {
+-  return {
+-    ...options,
+-    additionalPolicies: [
+-      ...(options.additionalPolicies ?? []),
+-      { policy: lroPollIntervalCapPolicy, position: 'perCall' },
+-    ],
+-  };
+-}
+diff --git a/src/api/services/gateways/azure.ts b/src/api/services/gateways/azure.ts
+index 98fc3162b..8995aeac8 100644
+--- a/src/api/services/gateways/azure.ts
++++ b/src/api/services/gateways/azure.ts
+@@ -114,10 +114,7 @@ import {
+ } from '../../../shared/utils.js';
+ import { AzureQuotaProvider } from '../quota/azure.js';
+ import type { PipelinePolicy } from '@azure/core-rest-pipeline';
+-import {
+-  armClientOptions,
+-  armFastPollClientOptions,
+-} from '../azure-client-options.js';
++import { armClientOptions } from '../azure-client-options.js';
+ import { retryAfterMs } from '../../../shared/retry-after.js';
+ import { CandidatePreflightCache } from '../candidate-preflight-cache.js';
+ import { storageCoordinationKey } from './storage-coordinator.js';
+@@ -383,23 +380,6 @@ export function resetAzureStorageAccountCacheForTests(): void {
+   storageAccountLookups.clear();
+   storageAccountKeys.clear();
+ }
+-
+-// The API builds a gateway per Job, so a region's group, provider
+-// registrations and shared NSG are kept for the process, per subscription and
+-// region, rather than read again before every launch. Bounded, since anyone
+-// may delete them.
+-const AZURE_REGIONAL_READY_TTL_MS = 15 * 60 * 1000;
+-const regionalReady = new Map<string, MemoizeAsyncTtlEntry<void>>();
+-const sharedNsgReady = new Map<
+-  string,
+-  MemoizeAsyncTtlEntry<NetworkSecurityGroup>
+->();
+-
+-/** Test-only: clear the process-wide regional caches. */
+-export function resetAzureRegionalCacheForTests(): void {
+-  regionalReady.clear();
+-  sharedNsgReady.clear();
+-}
+ const AZURE_SHARED_KEY_DISABLED = 'AZURE_SHARED_KEY_DISABLED';
+ 
+ function azureSharedKeyDisabledError(
+@@ -672,6 +652,8 @@ function storageAccountTypeForDiskTier(
+ 
+ export class Azure {
+   type: CloudType;
++  /** The region's shared public-SSH NSG, made once per gateway. */
++  private sharedNsgReady = new Map<string, Promise<NetworkSecurityGroup>>();
+   vmType: string;
+   region: string;
+   spot?: boolean;
+@@ -693,7 +675,10 @@ export class Azure {
+   private sweeperProvider?: CloudResourceSweeper;
+   private apiOwnershipProvider?: CloudApiOwnership;
+   private catalogOverlay: CatalogOverlayProvider | null | undefined;
+-  private initializationInFlight = new Map<'storage', Promise<void>>();
++  private initializationInFlight = new Map<
++    'regional' | 'storage',
++    Promise<void>
++  >();
+ 
+   constructor(
+     azConfig: ResolvedCloudConfig,
+@@ -1612,22 +1597,19 @@ export class Azure {
+     userId: string,
+     resourceScope?: CloudResourceScope,
+   ): Promise<undefined> {
+-    // The NIC joins them; neither refers to the other.
+-    await Promise.all([
+-      launchStep(id, 'NSG', () =>
+-        this.upsertNetworkSecurityGroup(
+-          [],
+-          id,
+-          version,
+-          userId,
+-          spec,
+-          resourceScope,
+-        ),
+-      ),
+-      launchStep(id, 'VNet', () =>
+-        this.upsertVNet(id, version, userId, resourceScope),
++    await launchStep(id, 'NSG', () =>
++      this.upsertNetworkSecurityGroup(
++        [],
++        id,
++        version,
++        userId,
++        spec,
++        resourceScope,
+       ),
+-    ]);
++    );
++    await launchStep(id, 'VNet', () =>
++      this.upsertVNet(id, version, userId, resourceScope),
++    );
+     return undefined;
+   }
+ 
+@@ -2894,11 +2876,10 @@ export class Azure {
+       this.azConfig.credentials.subscriptionId,
+       clientOptions,
+     );
+-    // A launch waits on its VNet, public IP and NIC.
+     this.networkClient ??= createAzureNetworkManagementClient(
+       credentials,
+       this.azConfig.credentials.subscriptionId,
+-      armFastPollClientOptions(clientOptions),
++      clientOptions,
+     );
+     this.storageClient ??= createAzureStorageManagementClient(
+       credentials,
+@@ -2909,22 +2890,13 @@ export class Azure {
+ 
+   private ensureRegionalInfrastructure(): Promise<void> {
+     this.initializeClients();
+-    return memoizeAsyncTtl(
+-      regionalReady,
+-      this.regionalCacheKey(),
+-      async () => {
+-        await this.upsertResourceGroup();
+-        await this.registerResourceProviders([
+-          'Microsoft.Compute',
+-          'Microsoft.Network',
+-        ]);
+-      },
+-      { ttlMs: AZURE_REGIONAL_READY_TTL_MS },
+-    );
+-  }
+-
+-  private regionalCacheKey(): string {
+-    return `${this.azConfig.credentials.subscriptionId}/${this.resourceGroup}`;
++    return memoizeAsync(this.initializationInFlight, 'regional', async () => {
++      await this.upsertResourceGroup();
++      await this.registerResourceProviders([
++        'Microsoft.Compute',
++        'Microsoft.Network',
++      ]);
++    });
+   }
+ 
+   private ensureStorageInfrastructure(): Promise<void> {
+@@ -3697,11 +3669,8 @@ export class Azure {
+   ): Promise<NetworkSecurityGroup> {
+     // Concurrent first launches in a region make the shared NSG once.
+     if (!resourceScope && isSharedJobIngress(spec)) {
+-      return memoizeAsyncTtl(
+-        sharedNsgReady,
+-        this.regionalCacheKey(),
+-        () => this.upsertNsg(ipWhiteList, id, version, userId, spec),
+-        { ttlMs: AZURE_REGIONAL_READY_TTL_MS },
++      return memoizeAsync(this.sharedNsgReady, this.resourceGroup, () =>
++        this.upsertNsg(ipWhiteList, id, version, userId, spec),
+       );
+     }
+     return this.upsertNsg(
