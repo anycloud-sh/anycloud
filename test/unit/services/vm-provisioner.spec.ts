@@ -1,21 +1,26 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { provisionVMs } from '../../../src/api/services/vm-provisioner';
+import {
+  prepareExistingVmWorkloadStorage,
+  provisionVMs,
+} from '../../../src/api/services/vm-provisioner';
 import { generateStartupScript } from '../../../src/api/services/vm-startup-script';
 import { CloudType } from '../../../src/shared/cloud.js';
 import { WorkloadState } from '../../../src/shared/workload.js';
 import { walkToState, releaseTestVms } from '../../helpers/workload-store.js';
 import { resetTestStore } from '../utils';
 import { getDB } from '../../../src/api/services/repositories/db.js';
-import { makeMockCloud, makeMockVM } from '../helpers/fixtures';
+import { makeMockCloud, makeMockVM, TEST_GCP_CRED } from '../helpers/fixtures';
 import {
   buildJobIngressSpec,
   buildServeIngressSpec,
 } from '../../../src/api/services/network';
 import { VMCreationError } from '../../../src/api/services/codes';
 import {
+  BucketNameTakenError,
   ResourceOwnershipError,
   ResourceStateIndeterminateError,
 } from '../../../src/shared/errors';
+import { isUserError } from '../../../src/shared/error-formatter';
 import { StateConflictError } from '../../../src/api/services/task';
 import {
   getWorkloadLifecycle as lifecycle,
@@ -246,6 +251,81 @@ describe('vm-provisioner', () => {
         'testuser',
       );
       expect(cloud.upsertBucket).toHaveBeenCalledTimes(2);
+    });
+
+    it('creates the output bucket in the region the VM lands in after a fallback', async () => {
+      const cloud = makeMockCloud();
+      cloud.newVM = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('SSD_TOTAL_GB quota exceeded'))
+        .mockResolvedValueOnce(makeMockVM());
+      const outputRegions: string[] = [];
+      const provision = (region: string, startIndex: number) =>
+        provisionVMs(
+          cloud,
+          {
+            ...baseParams,
+            startIndex,
+            cloudConfig: {
+              ...baseParams.cloudConfig,
+              cloudProvider: CloudType.GCP,
+              region,
+              outputBucket: 'output-bucket',
+            },
+          },
+          {
+            input: () => cloud,
+            output: (config) => {
+              outputRegions.push(config.region!);
+              return cloud;
+            },
+            checkpoint: () => cloud,
+          },
+        );
+
+      await expect(provision('us-west4', 0)).rejects.toThrow('SSD_TOTAL_GB');
+      expect(cloud.upsertBucket).not.toHaveBeenCalled();
+
+      const [failed] = await ledger().getProvisioningAttempts(
+        baseParams.workloadId,
+      );
+      await releaseTestVms(baseParams.workloadId, failed.cloud_id);
+      await walkToState(baseParams.workloadId, WorkloadState.Retrying);
+      await walkToState(baseParams.workloadId, WorkloadState.Queued);
+      await lifecycle().claimStep(
+        baseParams.workloadId,
+        WorkloadState.Provisioning,
+      );
+      outputRegions.length = 0;
+      await provision('europe-west10', 1);
+
+      expect(cloud.upsertBucket).toHaveBeenCalledExactlyOnceWith(
+        'output-bucket',
+        '0.3.2',
+        'test-deploy',
+        'testuser',
+      );
+      expect(new Set(outputRegions)).toEqual(new Set(['europe-west10']));
+    });
+
+    it('ends the Job, not retries it, when another owner holds the output bucket name', async () => {
+      const cloud = makeMockCloud({
+        upsertBucket: vi
+          .fn()
+          .mockRejectedValue(new BucketNameTakenError('output-bucket', null)),
+      });
+
+      const error = await provisionWithStorage(cloud, {
+        ...baseParams,
+        cloudConfig: {
+          ...baseParams.cloudConfig,
+          outputBucket: 'output-bucket',
+        },
+      }).catch((e: unknown) => e);
+
+      // runStep sends a user error to Invalid instead of Retrying.
+      expect(isUserError(error)).toBe(true);
+      expect(cloud.newVM).toHaveBeenCalledOnce();
     });
 
     it('should NOT create checkpoint bucket for non-spot instances', async () => {
@@ -936,6 +1016,30 @@ describe('vm-provisioner', () => {
         expect(await ledger().countAllVMs(workloadId)).toBe(2);
       });
     });
+  });
+
+  it('replays the output bucket for a VM that landed before its storage setup failed', async () => {
+    const cloud = makeMockCloud();
+
+    await prepareExistingVmWorkloadStorage(
+      {
+        cloudProvider: CloudType.GCP,
+        credentials: TEST_GCP_CRED,
+        region: 'europe-west10',
+        vmType: 'e2-standard-4',
+        outputBucket: 'output-bucket',
+      },
+      'test-deploy',
+      { version: '0.3.2', userId: 'testuser' },
+      { input: () => cloud, output: () => cloud, checkpoint: () => cloud },
+    );
+
+    expect(cloud.upsertBucket).toHaveBeenCalledExactlyOnceWith(
+      'output-bucket',
+      '0.3.2',
+      'test-deploy',
+      'testuser',
+    );
   });
 
   describe('generateStartupScript', () => {

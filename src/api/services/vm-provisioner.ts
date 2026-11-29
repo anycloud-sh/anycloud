@@ -198,9 +198,6 @@ export async function provisionVMs(
         onAttempt?.(registered);
       }
 
-      // Output mutation happens only after a durable attempt owns cleanup.
-      await ensureWorkloadOutputStorage(storage, { version, userId });
-
       // 3. Prepare networking. A crash here is recoverable through attemptRef.
       let network;
       if (compute.prepareNetwork) {
@@ -313,14 +310,24 @@ export async function provisionVMs(
     throw new Error(`Workload ${workloadId}: provisioning produced no result`);
   }
 
-  // This postamble intentionally sits outside the provisioning catch. A
-  // checkpoint failure after the attempt is complete must leave the VM durable
-  // for idempotent replay instead of tearing it down as a launch failure.
-  await ensureManagedWorkloadCheckpoint(storage, { version, userId });
+  // This postamble intentionally sits outside the provisioning catch. A bucket
+  // failure after the attempt is complete must leave the VM durable for
+  // idempotent replay instead of tearing it down as a launch failure. The
+  // output bucket waits for the VM too: created before placement, it would stay
+  // in a region the launch then fell back from.
+  await ensureVmWorkloadStorage(storage, { version, userId });
   return { vms, storage };
 }
 
-/** Replay the managed-checkpoint postamble for an already durable VM. */
+async function ensureVmWorkloadStorage(
+  storage: ResolvedWorkloadStorage,
+  metadata: WorkloadStorageMetadata,
+): Promise<void> {
+  await ensureWorkloadOutputStorage(storage, metadata);
+  await ensureManagedWorkloadCheckpoint(storage, metadata);
+}
+
+/** Replay the storage postamble for an already durable VM. */
 export async function prepareExistingVmWorkloadStorage(
   cloudConfig: CloudConfig,
   workloadId: string,
@@ -333,7 +340,7 @@ export async function prepareExistingVmWorkloadStorage(
     undefined,
     storageProviders,
   );
-  await ensureManagedWorkloadCheckpoint(storage, metadata);
+  await ensureVmWorkloadStorage(storage, metadata);
   return storage;
 }
 

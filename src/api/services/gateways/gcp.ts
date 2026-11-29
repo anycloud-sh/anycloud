@@ -2360,6 +2360,10 @@ export class GCP {
         const message = (createErr as Error)?.message ?? '';
         if (code === 409 && /already (own|exist)/i.test(message)) {
           log.info(`GCS bucket ${bucketName} created concurrently, skipping`);
+        } else if (code === 409 && !owned) {
+          // A user error, so the Job ends instead of relaunching its VM to
+          // retry a name no retry can get, as S3's BucketAlreadyExists does.
+          throw new BucketNameTakenError(bucketName, createErr);
         } else {
           throw createErr;
         }
