@@ -1867,7 +1867,7 @@ describe('resolveProvisioningTarget — GPU alias expands to the SKU family', ()
 
   // An AWS spot Job listing p5, p5e and p5en launched only p5, region
   // by region. The account has P Spot quota only in the four US regions.
-  it("tries each type's first eligible region before retrying a type elsewhere", async () => {
+  it('tries a type in every eligible region before the next type', async () => {
     const types = ['p5.48xlarge', 'p5e.48xlarge', 'p5en.48xlarge'];
     const us = ['us-east-1', 'us-east-2', 'us-west-1', 'us-west-2'];
     const candidateRegionFilter = createCandidateRegionFilter({
@@ -1925,21 +1925,14 @@ describe('resolveProvisioningTarget — GPU alias expands to the SKU family', ()
       );
     }
 
-    // Round robin by region rank, in the requested type order. p5e has only
-    // two US regions, so ranks 2 and 3 alternate p5 and p5en.
+    // Every region of a type, in the requested type order. p5e has only
+    // two US regions.
     const [p5, p5e, p5en] = regions as [string[], string[], string[]];
     expect([p5.length, p5e.length, p5en.length]).toEqual([4, 2, 4]);
     expect(attempts).toEqual([
-      `p5.48xlarge@${p5[0]}`,
-      `p5e.48xlarge@${p5e[0]}`,
-      `p5en.48xlarge@${p5en[0]}`,
-      `p5.48xlarge@${p5[1]}`,
-      `p5e.48xlarge@${p5e[1]}`,
-      `p5en.48xlarge@${p5en[1]}`,
-      `p5.48xlarge@${p5[2]}`,
-      `p5en.48xlarge@${p5en[2]}`,
-      `p5.48xlarge@${p5[3]}`,
-      `p5en.48xlarge@${p5en[3]}`,
+      ...p5.map((region) => `p5.48xlarge@${region}`),
+      ...p5e.map((region) => `p5e.48xlarge@${region}`),
+      ...p5en.map((region) => `p5en.48xlarge@${region}`),
     ]);
   });
 });

@@ -52,7 +52,7 @@ The command prints directly without a view picker. Its type is fixed;
 | `--credentials NAME`                    | Select one saved compute credential                                       |
 | `--region REGION`                       | Pin one compute region                                                    |
 | `--regions A,B,C`                       | On a VM: the regions it may launch in, with failover between them         |
-| `--vm-type TYPE`                        | Exact VM; repeat for an ordered fallback pool                             |
+| `--vm-type TYPE`                        | Exact VM; repeat for an ordered fallback pool, each in every region first |
 | `--gpu-type TYPE`                       | GPU model and optional count; repeat for an ordered fallback pool         |
 | `--spot`                                | Use spot/preemptible capacity                                             |
 | `--disk-size GB`                        | Root disk capacity                                                        |

@@ -124,7 +124,7 @@ export function createServeCommand(): Command {
     .option('--region <region>', 'Cloud region (e.g., us-east-1)')
     .option(
       '--vm-type <type>',
-      'VM type (e.g., g6e.xlarge). Repeatable for an ordered fallback pool.',
+      'VM type (e.g., g6e.xlarge). Repeatable for an ordered fallback pool: each type in every region before the next.',
       (val: string, prev: string[]) => [...prev, val],
       [] as string[],
     )

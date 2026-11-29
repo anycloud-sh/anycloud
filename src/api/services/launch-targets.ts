@@ -218,20 +218,21 @@ function failureAppliesToTarget(
 }
 
 /**
- * Interleave types by region rank: every type's first eligible region, in
- * request order, before any type's second. Stable, so each type keeps its own
+ * Rank by type, in the order the types were requested: every region and zone
+ * of the first type before the next type. Stable, so each type keeps its own
  * order.
  */
-export function byRegionRank(candidates: TargetCandidate[]): TargetCandidate[] {
-  const regionsByType = new Map<string, Set<string>>();
-  return candidates
-    .map((candidate) => {
-      const regions = regionsByType.get(candidate.vmType) ?? new Set<string>();
-      regionsByType.set(candidate.vmType, regions.add(candidate.region));
-      return { rank: regions.size - 1, candidate };
-    })
-    .sort((a, b) => a.rank - b.rank)
-    .map(({ candidate }) => candidate);
+export function byTypeRank(
+  candidates: TargetCandidate[],
+  requested: readonly TargetCandidate[] = candidates,
+): TargetCandidate[] {
+  const rank = new Map<string, number>();
+  for (const { vmType } of requested) {
+    if (!rank.has(vmType)) rank.set(vmType, rank.size);
+  }
+  return [...candidates].sort(
+    (a, b) => rank.get(a.vmType)! - rank.get(b.vmType)!,
+  );
 }
 
 /**
@@ -293,7 +294,8 @@ export async function preflightTargetCandidates(
     probe.availabilityZone,
   );
   if (!canFilterCandidateRegions(gateway))
-    return { candidates: byRegionRank(candidates) };
+    return { candidates: byTypeRank(candidates) };
+  const requested = candidates;
   let verifiedKeys: ReadonlySet<string> | undefined;
   try {
     const before = candidates.length;
@@ -335,7 +337,7 @@ export async function preflightTargetCandidates(
     };
   }
   return {
-    candidates: byRegionRank(candidates),
+    candidates: byTypeRank(candidates, requested),
     ...(verifiedKeys ? { verifiedKeys } : {}),
   };
 }

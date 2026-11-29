@@ -1,0 +1,375 @@
+diff --git a/src/api/services/entities.ts b/src/api/services/entities.ts
+index 72556502b..c09ae06f7 100644
+--- a/src/api/services/entities.ts
++++ b/src/api/services/entities.ts
+@@ -138,7 +138,7 @@ export interface CloudNetworkHandle {
+   securityGroupId?: string;
+   firewallRulesetIds?: string[];
+   /** AWS's Jobs network: launch into the first of these subnets that takes the VM. */
+-  subnets?: readonly { id: string; zone: string }[];
++  subnets?: readonly { id: string; zone: string; zoneId: string }[];
+ }
+ 
+ /** Parameters for creating multiple VMs */
+diff --git a/src/api/services/gateways/aws.ts b/src/api/services/gateways/aws.ts
+index 4e365ec96..52dd19d8a 100644
+--- a/src/api/services/gateways/aws.ts
++++ b/src/api/services/gateways/aws.ts
+@@ -29,6 +29,7 @@ import {
+   DescribeSubnetsCommand,
+   DescribeVolumesCommand,
+   DescribeVpcsCommand,
++  GetSpotPlacementScoresCommand,
+   type EC2Client,
+   InstanceInterruptionBehavior,
+   type Instance,
+@@ -229,7 +230,7 @@ const awsJobsNetworks = new Map<
+   string,
+   MemoizeAsyncTtlEntry<{
+     vpcId: string;
+-    subnets: { id: string; zone: string }[];
++    subnets: { id: string; zone: string; zoneId: string }[];
+   }>
+ >();
+ /** Codes EC2 returns for a resource it has made but not yet propagated. */
+@@ -252,9 +253,37 @@ interface AwsCandidateAvailabilitySnapshot {
+   enabled: Set<string>;
+   zeroByVmType: Map<string, Set<string>>;
+   unknownByVmType: Map<string, Set<string>>;
++  /** Spot placement scores by VM type; empty on-demand or when unread. */
++  scoresByVmType: Map<string, AwsSpotScores>;
+   complete: boolean;
+ }
+ 
++/**
++ * EC2's single-zone spot placement scores (1–10) for one VM type: the best
++ * zone's score per region, and each zone's by zone ID, which is the same in
++ * every account. Zones EC2 didn't score count as 0.
++ */
++interface AwsSpotScores {
++  at: number;
++  regions: Map<string, number>;
++  zones: Map<string, number>;
++}
++
++/**
++ * Scores per credential and VM type, read by the candidate preflight and
++ * kept a few minutes so most launches send no extra call. A launch orders its
++ * zones by the last read, and keeps zone order without one.
++ */
++const awsSpotScores = new Map<string, AwsSpotScores>();
++const AWS_SPOT_SCORES_TTL_MS = 5 * 60_000;
++/** GetSpotPlacementScores scores at most 10 regions per request. */
++const AWS_SPOT_SCORES_MAX_REGIONS = 10;
++
++/** Test-only: forget the process-wide spot placement scores. */
++export function resetAwsSpotScores(): void {
++  awsSpotScores.clear();
++}
++
+ const awsCandidatePreflightCache =
+   new CandidatePreflightCache<AwsCandidateAvailabilitySnapshot>();
+ 
+@@ -1418,7 +1447,19 @@ export class AWS {
+     // The Jobs VPC names its subnet, and so its zone, which may not offer the
+     // type: try each in turn. Each takes its own client token, since a token
+     // reused with other parameters reads as a concurrent create.
+-    const subnets = params.network?.subnets ?? [undefined];
++    // A spot launch tries the zones EC2 scores best first.
++    const scores = this.spot
++      ? awsSpotScores.get(`${this.credentialIdentity}|${this.vmType}`)
++      : undefined;
++    const zoneScore = (zoneId: string) =>
++      scores && Date.now() - scores.at < AWS_SPOT_SCORES_TTL_MS
++        ? (scores.zones.get(zoneId) ?? 0)
++        : 0;
++    const subnets = params.network?.subnets
++      ? [...params.network.subnets].sort(
++          (a, b) => zoneScore(b.zoneId) - zoneScore(a.zoneId),
++        )
++      : [undefined];
+     for (const [index, subnet] of subnets.entries()) {
+       if (create) break;
+       try {
+@@ -2956,7 +2997,7 @@ export class AWS {
+    */
+   private async upsertJobsNetwork(): Promise<{
+     vpcId: string;
+-    subnets: { id: string; zone: string }[];
++    subnets: { id: string; zone: string; zoneId: string }[];
+   }> {
+     const ec2 = this.ec2client;
+     const nameTag = { Key: 'Name', Value: AWS_JOBS_NETWORK };
+@@ -3036,6 +3077,7 @@ export class AWS {
+         .map((subnet) => ({
+           id: subnet.SubnetId!,
+           zone: subnet.AvailabilityZone!,
++          zoneId: subnet.AvailabilityZoneId!,
+           cidr: subnet.CidrBlock!,
+         }))
+         .filter((subnet) => zones.includes(subnet.zone));
+@@ -3063,7 +3105,12 @@ export class AWS {
+             }),
+           )
+           .then(({ Subnet }) => {
+-            created.push({ id: Subnet!.SubnetId!, zone, cidr: free[index] });
++            created.push({
++              id: Subnet!.SubnetId!,
++              zone,
++              zoneId: Subnet!.AvailabilityZoneId!,
++              cidr: free[index],
++            });
+           })
+           .catch((error) => {
+             const code = awsErrorCode(error);
+@@ -3093,7 +3140,7 @@ export class AWS {
+       vpcId,
+       subnets: subnets
+         .sort((a, b) => a.zone.localeCompare(b.zone))
+-        .map(({ id, zone }) => ({ id, zone })),
++        .map(({ id, zone, zoneId }) => ({ id, zone, zoneId })),
+     };
+   }
+ 
+@@ -3860,6 +3907,10 @@ export class AWS {
+         }
+         return CandidateRegionAvailability.Verified;
+       },
++      score: (snapshot, candidate) =>
++        snapshot.scoresByVmType
++          .get(candidate.vmType)
++          ?.regions.get(candidate.region) ?? 0,
+     });
+   }
+ 
+@@ -3928,14 +3979,90 @@ export class AWS {
+       }),
+     );
+ 
++    const scoresByVmType = new Map<string, AwsSpotScores>();
++    if (spot) {
++      await Promise.all(
++        [...enabledRegionsByVmType].map(async ([vmType, regions]) => {
++          const scores = await this.spotScores(vmType, [...regions], signal);
++          if (scores) scoresByVmType.set(vmType, scores);
++        }),
++      );
++    }
++
+     return {
+       enabled,
+       zeroByVmType,
+       unknownByVmType,
++      scoresByVmType,
+       complete: quotaComplete,
+     };
+   }
+ 
++  /**
++   * The VM type's spot placement scores in these regions, from the cache
++   * when it is fresh and covers them. Undefined when EC2 refuses or fails the
++   * read (for example a policy without ec2:GetSpotPlacementScores): the
++   * launch then keeps today's order.
++   */
++  private async spotScores(
++    vmType: string,
++    regions: string[],
++    signal: AbortSignal,
++  ): Promise<AwsSpotScores | undefined> {
++    const key = `${this.credentialIdentity}|${vmType}`;
++    const cached = awsSpotScores.get(key);
++    if (
++      cached &&
++      Date.now() - cached.at < AWS_SPOT_SCORES_TTL_MS &&
++      regions.every((region) => cached.regions.has(region))
++    ) {
++      return cached;
++    }
++    const scores: AwsSpotScores = {
++      at: Date.now(),
++      regions: new Map(regions.map((region) => [region, 0])),
++      zones: new Map(),
++    };
++    try {
++      const ec2 = createAwsEc2Client(this.credentials, {
++        region: regions[0],
++        maxAttempts: 3,
++      });
++      for (let i = 0; i < regions.length; i += AWS_SPOT_SCORES_MAX_REGIONS) {
++        const { SpotPlacementScores = [] } = await ec2.send(
++          new GetSpotPlacementScoresCommand({
++            InstanceTypes: [vmType],
++            TargetCapacity: 1,
++            SingleAvailabilityZone: true,
++            RegionNames: regions.slice(i, i + AWS_SPOT_SCORES_MAX_REGIONS),
++            MaxResults: 1000,
++          }),
++          { abortSignal: signal },
++        );
++        for (const {
++          Region,
++          AvailabilityZoneId,
++          Score = 0,
++        } of SpotPlacementScores) {
++          if (!Region || !AvailabilityZoneId) continue;
++          scores.zones.set(AvailabilityZoneId, Score);
++          scores.regions.set(
++            Region,
++            Math.max(scores.regions.get(Region) ?? 0, Score),
++          );
++        }
++      }
++    } catch (error) {
++      log.warn('Failed to read AWS spot placement scores; keeping order', {
++        vmType,
++        error: errorMessage(error),
++      });
++      return undefined;
++    }
++    awsSpotScores.set(key, scores);
++    return scores;
++  }
++
+   /**
+    * Check if VM was spot-interrupted (stopped or stopping) and needs recovery.
+    * Returns true only for stopped/stopping — states produced by spot interruption.
+diff --git a/src/api/services/gateways/cloud.ts b/src/api/services/gateways/cloud.ts
+index c052fb953..e28424d7a 100644
+--- a/src/api/services/gateways/cloud.ts
++++ b/src/api/services/gateways/cloud.ts
+@@ -1448,6 +1448,11 @@ export interface CandidateRegionFilterOps<
+   ): TAssessmentContext;
+   isComplete?(snapshot: TSnapshot): boolean;
+   operationName?(input: CandidateRegionFilterInput): string;
++  /**
++   * A live capacity score for the candidate, higher first. Each class keeps
++   * its order among equal scores.
++   */
++  score?(snapshot: TSnapshot, candidate: CandidateRegion): number;
+   /** See CandidateRegionFilterPublic.providesLiveCapacitySignal. */
+   providesLiveCapacitySignal?: boolean;
+ }
+@@ -1667,6 +1672,13 @@ export function createCandidateRegionFilter<TSnapshot, TAssessmentContext>(
+         unavailable,
+         complete: isComplete(snapshot),
+       });
++      if (ops.score) {
++        const score = (candidate: CandidateRegion) =>
++          ops.score!(snapshot, candidate);
++        for (const list of [verified, unknown]) {
++          list.sort((a, b) => score(b) - score(a));
++        }
++      }
+       return { verified, unknown, ordered: [...verified, ...unknown] };
+     },
+   };
+diff --git a/src/api/services/launch-targets.ts b/src/api/services/launch-targets.ts
+index 3e4f6fd47..dd1e354bb 100644
+--- a/src/api/services/launch-targets.ts
++++ b/src/api/services/launch-targets.ts
+@@ -218,20 +218,21 @@ function failureAppliesToTarget(
+ }
+ 
+ /**
+- * Interleave types by region rank: every type's first eligible region, in
+- * request order, before any type's second. Stable, so each type keeps its own
++ * Rank by type, in the order the types were requested: every region and zone
++ * of the first type before the next type. Stable, so each type keeps its own
+  * order.
+  */
+-export function byRegionRank(candidates: TargetCandidate[]): TargetCandidate[] {
+-  const regionsByType = new Map<string, Set<string>>();
+-  return candidates
+-    .map((candidate) => {
+-      const regions = regionsByType.get(candidate.vmType) ?? new Set<string>();
+-      regionsByType.set(candidate.vmType, regions.add(candidate.region));
+-      return { rank: regions.size - 1, candidate };
+-    })
+-    .sort((a, b) => a.rank - b.rank)
+-    .map(({ candidate }) => candidate);
++export function byTypeRank(
++  candidates: TargetCandidate[],
++  requested: readonly TargetCandidate[] = candidates,
++): TargetCandidate[] {
++  const rank = new Map<string, number>();
++  for (const { vmType } of requested) {
++    if (!rank.has(vmType)) rank.set(vmType, rank.size);
++  }
++  return [...candidates].sort(
++    (a, b) => rank.get(a.vmType)! - rank.get(b.vmType)!,
++  );
+ }
+ 
+ /**
+@@ -293,7 +294,8 @@ export async function preflightTargetCandidates(
+     probe.availabilityZone,
+   );
+   if (!canFilterCandidateRegions(gateway))
+-    return { candidates: byRegionRank(candidates) };
++    return { candidates: byTypeRank(candidates) };
++  const requested = candidates;
+   let verifiedKeys: ReadonlySet<string> | undefined;
+   try {
+     const before = candidates.length;
+@@ -335,7 +337,7 @@ export async function preflightTargetCandidates(
+     };
+   }
+   return {
+-    candidates: byRegionRank(candidates),
++    candidates: byTypeRank(candidates, requested),
+     ...(verifiedKeys ? { verifiedKeys } : {}),
+   };
+ }
+diff --git a/src/cli/commands/serve.ts b/src/cli/commands/serve.ts
+index 769360fcc..e1252c7a5 100644
+--- a/src/cli/commands/serve.ts
++++ b/src/cli/commands/serve.ts
+@@ -124,7 +124,7 @@ export function createServeCommand(): Command {
+     .option('--region <region>', 'Cloud region (e.g., us-east-1)')
+     .option(
+       '--vm-type <type>',
+-      'VM type (e.g., g6e.xlarge). Repeatable for an ordered fallback pool.',
++      'VM type (e.g., g6e.xlarge). Repeatable for an ordered fallback pool: each type in every region before the next.',
+       (val: string, prev: string[]) => [...prev, val],
+       [] as string[],
+     )
+diff --git a/src/cli/commands/submit.ts b/src/cli/commands/submit.ts
+index e1e67ab36..9cdc54030 100644
+--- a/src/cli/commands/submit.ts
++++ b/src/cli/commands/submit.ts
+@@ -72,7 +72,7 @@ export function createSubmitCommand(): Command {
+       .option('--region <region>', 'Cloud region (e.g., us-east-1)')
+       .option(
+         '--vm-type <type>',
+-        'VM type (e.g., g6e.xlarge). Repeatable for an ordered fallback pool.',
++        'VM type (e.g., g6e.xlarge). Repeatable for an ordered fallback pool: each type in every region before the next.',
+         (val: string, prev: string[]) => [...prev, val],
+         [] as string[],
+       )
+diff --git a/src/cli/commands/vm.ts b/src/cli/commands/vm.ts
+index 8ac6ad80c..1131440bf 100644
+--- a/src/cli/commands/vm.ts
++++ b/src/cli/commands/vm.ts
+@@ -103,7 +103,7 @@ export function createVmCommand(): Command {
+     .option('--region <region>', 'Cloud region (e.g., us-east-1)')
+     .option(
+       '--vm-type <type>',
+-      'VM type. Repeatable for an ordered fallback pool.',
++      'VM type. Repeatable for an ordered fallback pool: each type in every region before the next.',
+       (value: string, previous: string[]) => [...previous, value],
+       [] as string[],
+     )
+diff --git a/src/shared/cloud-policies/aws-anycloud-access.json b/src/shared/cloud-policies/aws-anycloud-access.json
+index 2f3016892..2ff3bb11b 100644
+--- a/src/shared/cloud-policies/aws-anycloud-access.json
++++ b/src/shared/cloud-policies/aws-anycloud-access.json
+@@ -32,7 +32,8 @@
+         "ec2:DescribeAvailabilityZones",
+         "ec2:DescribeInternetGateways",
+         "ec2:DescribeRouteTables",
+-        "ec2:DescribeSubnets"
++        "ec2:DescribeSubnets",
++        "ec2:GetSpotPlacementScores"
+       ],
+       "Resource": "*"
+     },

@@ -138,7 +138,7 @@ export interface CloudNetworkHandle {
   securityGroupId?: string;
   firewallRulesetIds?: string[];
   /** AWS's Jobs network: launch into the first of these subnets that takes the VM. */
-  subnets?: readonly { id: string; zone: string }[];
+  subnets?: readonly { id: string; zone: string; zoneId: string }[];
 }
 
 /** Parameters for creating multiple VMs */

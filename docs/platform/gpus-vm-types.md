@@ -98,9 +98,8 @@ A fallback pool can't mix Arm and x86-64 types. Arm GPU types, such as AWS
 ## Use ordered fallbacks
 
 Repeat a GPU or VM option to define an ordered pool. Anycloud tries the
-available targets while preserving your preference order. Every option's
-first-choice region comes before any option's second choice, so an option
-without capacity yields to the next before it is retried elsewhere:
+first option in every allowed region before the next option, so a Job gets
+the type you prefer wherever it has capacity:
 
 ```bash
 anycloud job ghcr.io/acme/train:latest \
@@ -138,6 +137,13 @@ credentials must pass `--credentials`.
 Leave `--region` unset for normal Jobs so Anycloud can rotate across healthy
 regions. Pin it only for data residency, quota testing, debugging, or another
 explicit constraint. Pinning prevents regional failover.
+
+An AWS spot Job tries an option's regions, and in a
+[VM Job's network](/platform/jobs#vm-job-network) its zones, in order of
+EC2's spot placement score, best first, then by price, so it usually lands on
+the first try. Spot regions used to be tried cheapest first, so a spot VM can
+now land in a slightly pricier region that has capacity. Without
+`ec2:GetSpotPlacementScores` it keeps the cheapest-first order.
 
 When a provider returns a capacity or quota error for an unpinned region,
 Anycloud temporarily blocks that `(cloud, VM type, region)` target and tries

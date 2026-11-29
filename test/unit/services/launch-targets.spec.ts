@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  byRegionRank,
+  byTypeRank,
   classifyLaunchFailure,
   pickTarget,
   untriedTargetCount,
@@ -175,19 +175,19 @@ describe('launch targets', () => {
     ).toBe(2);
   });
 
-  it("interleaves types by each one's region rank, keeping type and zone order", () => {
+  it('ranks every region of the first requested type before the next type', () => {
     const a = (region: string, availabilityZone?: string) => ({
       vmType: 'a',
       region,
       availabilityZone,
     });
     const b = (region: string) => ({ vmType: 'b', region });
-    // a ranks r1 then r2; b, offered elsewhere, ranks r3 then r1.
+    // The preflight put b's verified region before a's unknown one; a was
+    // requested first, so all of a still comes first, in the preflight's order.
+    const requested = [a('r1', 'r1a'), a('r2'), b('r3'), b('r1')];
     expect(
-      byRegionRank([a('r1', 'r1a'), a('r1', 'r1b'), a('r2'), b('r3'), b('r1')]),
-    ).toEqual([a('r1', 'r1a'), a('r1', 'r1b'), b('r3'), a('r2'), b('r1')]);
-    // A zone the preflight couldn't read stays after its type's verified ones.
-    const unknownLast = [a('r1', 'r1a'), a('r2', 'r2a'), a('r1', 'r1b')];
-    expect(byRegionRank(unknownLast)).toEqual(unknownLast);
+      byTypeRank([b('r3'), a('r2'), a('r1', 'r1a'), b('r1')], requested),
+    ).toEqual([a('r2'), a('r1', 'r1a'), b('r3'), b('r1')]);
+    expect(byTypeRank(requested)).toEqual(requested);
   });
 });

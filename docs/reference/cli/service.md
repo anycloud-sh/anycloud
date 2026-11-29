@@ -40,31 +40,31 @@ The type is fixed; `--type` is not accepted.
 
 ## Creation options
 
-| Option                                  | Description                                          |
-| --------------------------------------- | ---------------------------------------------------- |
-| `-i, --id ID`                           | Custom Service ID and URL prefix                     |
-| `-e, --env KEY=VALUE`                   | Environment value; repeatable                        |
-| `--env-file FILE`                       | Load a dotenv file                                   |
-| `--secret NAME`                         | Inject a named Secret; repeatable                    |
-| `--credentials NAME`                    | Select a compute credential                          |
-| `--region REGION`                       | Pin a compute region                                 |
-| `--vm-type TYPE`                        | Exact VM; repeat for an ordered fallback pool        |
-| `--gpu-type TYPE`                       | GPU model/count; repeat for an ordered fallback pool |
-| `--disk-size GB`                        | Root disk capacity                                   |
-| `--disk-tier TIER`                      | `medium`, `high`, or `ultra`                         |
-| `--zone ZONE`                           | Availability zone                                    |
-| `--checkpoint-bucket NAME`              | Existing bucket mounted at `/mnt/checkpoint`         |
-| `--checkpoint-storage-credentials NAME` | Separate AWS credential for the checkpoint bucket    |
-| `--checkpoint-storage-region REGION`    | Checkpoint bucket region                             |
-| `--gpus VALUE`                          | Docker GPU exposure                                  |
-| `--shm-size SIZE`                       | Docker shared memory                                 |
-| `--memory LIMIT`                        | Docker memory limit                                  |
-| `--cpus COUNT`                          | Docker CPU limit                                     |
-| `--runtime RUNTIME`                     | Docker runtime                                       |
-| `--ipc MODE`                            | Docker IPC mode                                      |
-| `--ulimit VALUE`                        | Docker ulimit; repeatable                            |
-| `--bind BIND...`                        | Host bind mounts                                     |
-| `--wait`                                | Wait until the Service is running                    |
+| Option                                  | Description                                                               |
+| --------------------------------------- | ------------------------------------------------------------------------- |
+| `-i, --id ID`                           | Custom Service ID and URL prefix                                          |
+| `-e, --env KEY=VALUE`                   | Environment value; repeatable                                             |
+| `--env-file FILE`                       | Load a dotenv file                                                        |
+| `--secret NAME`                         | Inject a named Secret; repeatable                                         |
+| `--credentials NAME`                    | Select a compute credential                                               |
+| `--region REGION`                       | Pin a compute region                                                      |
+| `--vm-type TYPE`                        | Exact VM; repeat for an ordered fallback pool, each in every region first |
+| `--gpu-type TYPE`                       | GPU model/count; repeat for an ordered fallback pool                      |
+| `--disk-size GB`                        | Root disk capacity                                                        |
+| `--disk-tier TIER`                      | `medium`, `high`, or `ultra`                                              |
+| `--zone ZONE`                           | Availability zone                                                         |
+| `--checkpoint-bucket NAME`              | Existing bucket mounted at `/mnt/checkpoint`                              |
+| `--checkpoint-storage-credentials NAME` | Separate AWS credential for the checkpoint bucket                         |
+| `--checkpoint-storage-region REGION`    | Checkpoint bucket region                                                  |
+| `--gpus VALUE`                          | Docker GPU exposure                                                       |
+| `--shm-size SIZE`                       | Docker shared memory                                                      |
+| `--memory LIMIT`                        | Docker memory limit                                                       |
+| `--cpus COUNT`                          | Docker CPU limit                                                          |
+| `--runtime RUNTIME`                     | Docker runtime                                                            |
+| `--ipc MODE`                            | Docker IPC mode                                                           |
+| `--ulimit VALUE`                        | Docker ulimit; repeatable                                                 |
+| `--bind BIND...`                        | Host bind mounts                                                          |
+| `--wait`                                | Wait until the Service is running                                         |
 
 `--wait` submits, prints the ID, then waits like
 [`anycloud wait`](/reference/cli/workloads#anycloud-wait) until the Service is
