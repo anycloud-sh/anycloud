@@ -83,13 +83,15 @@ type Target =
   | 'ap20'
   | 'ap30'
   | 'cobalt'
-  | 'cp30';
+  | 'cp30'
+  | 'cpd'
+  | 'ads';
 type Provider = 'aws' | 'gcp' | 'azure';
 /**
  * backmesh's 4-vCPU runners (src/runners/classes.ts, runner-jobs.ts): spot on
  * AWS and GCP, as its default class. Azure runs on demand, on the types our
- * subscription has quota for: none for `Dadsv5`, 10 vCPUs of `DSv5` in
- * centralus and 32 of `DPSv6` in eastus2.
+ * subscription has quota for: 10 vCPUs of `DSv5` in centralus, 32 of `DPSv6`
+ * in eastus2 and 10 of `Dpdsv6` there; `Dadsv5` waits for quota.
  */
 const TARGETS: Record<
   Target,
@@ -178,6 +180,22 @@ const TARGETS: Record<
     regions: 'eastus2',
     options: [],
     diskSizeGb: 1024,
+    env: azureEnv,
+  },
+  // The same types with a local temp disk, which takes the image stores:
+  // `cobalt`'s with NVMe, `azure`'s with SCSI (AMD, where `D4s_v5` is Intel).
+  cpd: {
+    provider: 'azure',
+    vmTypes: ['Standard_D4pds_v6'],
+    regions: 'eastus2',
+    options: [],
+    env: azureEnv,
+  },
+  ads: {
+    provider: 'azure',
+    vmTypes: ['Standard_D4ads_v5'],
+    regions: 'centralus',
+    options: [],
     env: azureEnv,
   },
 };
@@ -431,9 +449,10 @@ function samples(arm: Arm, ids: string[]) {
     region: string | null;
     availability_zone: string | null;
     created_at: number;
+    ended_at: number | null;
   }>(
     arm,
-    `SELECT workload_id, vm_type, region, availability_zone, created_at FROM vms ` +
+    `SELECT workload_id, vm_type, region, availability_zone, created_at, ended_at FROM vms ` +
       `WHERE workload_id IN (${sqlList(ids)}) ORDER BY created_at`,
   );
   return workloads.map((workload) => {
@@ -468,6 +487,11 @@ function samples(arm: Arm, ids: string[]) {
       region: vm?.region ?? null,
       zone: vm?.availability_zone ?? null,
       launchAttempts: attempts.length,
+      // The landed VM's billed seconds, launch request to deletion.
+      vmSeconds:
+        vm?.ended_at == null
+          ? null
+          : round((vm.ended_at - vm.created_at) / 1000),
       marks,
       imagePull: meta('downloading').imagePull ?? null,
       // The API's steps, in seconds after the Job's first event.
@@ -601,8 +625,9 @@ async function run(
         }
     for (const [arm, armIds] of ids) {
       await awaitEnded(arm, armIds);
-      jobs.push(...samples(arm, armIds));
+      // After cleanup, which ends each VM's billing.
       cleanup.push(...(await terminateAndAwaitCleanup(arm, armIds)));
+      jobs.push(...samples(arm, armIds));
     }
   }
   const byTarget = Object.fromEntries(
@@ -661,6 +686,10 @@ for f in /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory /proc/1/sche
   echo "== $f"; cat "$f"
 done
 echo "== /proc/diskstats"; grep -E ' (sda|nvme0n1|vda) ' /proc/diskstats
+echo "== disks"; lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL
+ls -lR /dev/disk/azure /dev/disk/cloud 2>&1
+findmnt /mnt; findmnt /var/lib/containerd; findmnt /var/lib/docker
+systemctl status --no-pager anycloud-image-store.service 2>&1 | head -n 8
 grep ctxt /proc/1/status
 echo "== console writers"; cat /proc/sys/kernel/printk
 systemctl show -p ShowStatus -p LogTarget -p LogLevel
