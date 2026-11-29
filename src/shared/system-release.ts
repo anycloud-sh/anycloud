@@ -9,19 +9,16 @@ import packageJson from '../../package.json' with { type: 'json' };
  * into the durable installation record before it mutates anything, so a later
  * CLI or API version cannot silently change what an existing cluster runs.
  *
- * Sources: the API Helm release proof (evidence commit 2d6ea4ce) and the
- * shared-cluster multicloud proof (a9780a90) both executed this exact K3s build
- * and Helm Job image. A bump re-captures `USER_NAMESPACE_BASE_SPEC` from its
- * containerd's `ctr oci spec` (RFC 0049 C32); the cloud check's drift row
- * fails until it does.
+ * At least v1.35.9: earlier builds' kine (v0.15.0) can drop a watch event
+ * for good (kine#731), and a lost first HelmChart never installs (#57).
  */
-export const SYSTEM_RELEASE_K3S_VERSION = 'v1.35.5+k3s1';
+export const SYSTEM_RELEASE_K3S_VERSION = 'v1.35.10+k3s1';
 export const SYSTEM_RELEASE_K3S_SHA256 =
-  '267d18da7b3c837d82283f0588fb9031a8a6ff3c0dac772c260c40852ce515f6';
-// The bundled helm-controller (v0.17.1 in this K3s build) follows the K3s pin
-// and is not installed separately.
+  '5cd49f0faca5b2ea4355d4761e7b1445b8aa05cd50e612fd9c370551db49e5e2';
+// The bundled helm-controller (v0.17.9 in this K3s build) follows the K3s pin
+// and is not installed separately; the Job image is the one this build ships.
 export const SYSTEM_RELEASE_HELM_JOB_IMAGE =
-  'mirror.gcr.io/rancher/klipper-helm:v0.10.0-build20260513@sha256:aa6dc50066508ce3940f511c318b810046c4f336c5c5edd3469c2f146a13731b';
+  'mirror.gcr.io/rancher/klipper-helm:v0.13.3-build20261021@sha256:391ec9f4824d631c49b52c1e3d10e4a2ced37a784afd75852e34bb2a6c7309b1';
 
 /**
  * Where an API image names its own chart: a digest-pinned OCI reference
