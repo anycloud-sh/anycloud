@@ -40,6 +40,7 @@ import {
   isAzureNotFound,
   isAzureTerminalAuthError,
   resetAzurePreflightSweeps,
+  resetAzureRegionalCacheForTests,
   resetAzureStorageAccountCacheForTests,
 } from '../../../../src/api/services/gateways/azure';
 import {
@@ -178,6 +179,7 @@ vi.mock('@azure/arm-compute', () => ({
 beforeEach(() => {
   resetStorageCoordinatorForTests();
   resetAzureStorageAccountCacheForTests();
+  resetAzureRegionalCacheForTests();
   catalogOverlayReadMock.mockReset();
   catalogOverlayRefreshMock.mockReset();
   catalogOverlayInvalidateMock.mockReset();

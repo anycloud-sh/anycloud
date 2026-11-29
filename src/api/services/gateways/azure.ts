@@ -114,7 +114,10 @@ import {
 } from '../../../shared/utils.js';
 import { AzureQuotaProvider } from '../quota/azure.js';
 import type { PipelinePolicy } from '@azure/core-rest-pipeline';
-import { armClientOptions } from '../azure-client-options.js';
+import {
+  armClientOptions,
+  armFastPollClientOptions,
+} from '../azure-client-options.js';
 import { retryAfterMs } from '../../../shared/retry-after.js';
 import { CandidatePreflightCache } from '../candidate-preflight-cache.js';
 import { storageCoordinationKey } from './storage-coordinator.js';
@@ -379,6 +382,23 @@ const storageAccountKeys = new Map<string, MemoizeAsyncTtlEntry<string>>();
 export function resetAzureStorageAccountCacheForTests(): void {
   storageAccountLookups.clear();
   storageAccountKeys.clear();
+}
+
+// The API builds a gateway per Job, so a region's group, provider
+// registrations and shared NSG are kept for the process, per subscription and
+// region, rather than read again before every launch. Bounded, since anyone
+// may delete them.
+const AZURE_REGIONAL_READY_TTL_MS = 15 * 60 * 1000;
+const regionalReady = new Map<string, MemoizeAsyncTtlEntry<void>>();
+const sharedNsgReady = new Map<
+  string,
+  MemoizeAsyncTtlEntry<NetworkSecurityGroup>
+>();
+
+/** Test-only: clear the process-wide regional caches. */
+export function resetAzureRegionalCacheForTests(): void {
+  regionalReady.clear();
+  sharedNsgReady.clear();
 }
 const AZURE_SHARED_KEY_DISABLED = 'AZURE_SHARED_KEY_DISABLED';
 
@@ -652,8 +672,6 @@ function storageAccountTypeForDiskTier(
 
 export class Azure {
   type: CloudType;
-  /** The region's shared public-SSH NSG, made once per gateway. */
-  private sharedNsgReady = new Map<string, Promise<NetworkSecurityGroup>>();
   vmType: string;
   region: string;
   spot?: boolean;
@@ -675,10 +693,7 @@ export class Azure {
   private sweeperProvider?: CloudResourceSweeper;
   private apiOwnershipProvider?: CloudApiOwnership;
   private catalogOverlay: CatalogOverlayProvider | null | undefined;
-  private initializationInFlight = new Map<
-    'regional' | 'storage',
-    Promise<void>
-  >();
+  private initializationInFlight = new Map<'storage', Promise<void>>();
 
   constructor(
     azConfig: ResolvedCloudConfig,
@@ -1597,19 +1612,22 @@ export class Azure {
     userId: string,
     resourceScope?: CloudResourceScope,
   ): Promise<undefined> {
-    await launchStep(id, 'NSG', () =>
-      this.upsertNetworkSecurityGroup(
-        [],
-        id,
-        version,
-        userId,
-        spec,
-        resourceScope,
+    // The NIC joins them; neither refers to the other.
+    await Promise.all([
+      launchStep(id, 'NSG', () =>
+        this.upsertNetworkSecurityGroup(
+          [],
+          id,
+          version,
+          userId,
+          spec,
+          resourceScope,
+        ),
       ),
-    );
-    await launchStep(id, 'VNet', () =>
-      this.upsertVNet(id, version, userId, resourceScope),
-    );
+      launchStep(id, 'VNet', () =>
+        this.upsertVNet(id, version, userId, resourceScope),
+      ),
+    ]);
     return undefined;
   }
 
@@ -2876,10 +2894,11 @@ export class Azure {
       this.azConfig.credentials.subscriptionId,
       clientOptions,
     );
+    // A launch waits on its VNet, public IP and NIC.
     this.networkClient ??= createAzureNetworkManagementClient(
       credentials,
       this.azConfig.credentials.subscriptionId,
-      clientOptions,
+      armFastPollClientOptions(clientOptions),
     );
     this.storageClient ??= createAzureStorageManagementClient(
       credentials,
@@ -2890,13 +2909,22 @@ export class Azure {
 
   private ensureRegionalInfrastructure(): Promise<void> {
     this.initializeClients();
-    return memoizeAsync(this.initializationInFlight, 'regional', async () => {
-      await this.upsertResourceGroup();
-      await this.registerResourceProviders([
-        'Microsoft.Compute',
-        'Microsoft.Network',
-      ]);
-    });
+    return memoizeAsyncTtl(
+      regionalReady,
+      this.regionalCacheKey(),
+      async () => {
+        await this.upsertResourceGroup();
+        await this.registerResourceProviders([
+          'Microsoft.Compute',
+          'Microsoft.Network',
+        ]);
+      },
+      { ttlMs: AZURE_REGIONAL_READY_TTL_MS },
+    );
+  }
+
+  private regionalCacheKey(): string {
+    return `${this.azConfig.credentials.subscriptionId}/${this.resourceGroup}`;
   }
 
   private ensureStorageInfrastructure(): Promise<void> {
@@ -3669,8 +3697,11 @@ export class Azure {
   ): Promise<NetworkSecurityGroup> {
     // Concurrent first launches in a region make the shared NSG once.
     if (!resourceScope && isSharedJobIngress(spec)) {
-      return memoizeAsync(this.sharedNsgReady, this.resourceGroup, () =>
-        this.upsertNsg(ipWhiteList, id, version, userId, spec),
+      return memoizeAsyncTtl(
+        sharedNsgReady,
+        this.regionalCacheKey(),
+        () => this.upsertNsg(ipWhiteList, id, version, userId, spec),
+        { ttlMs: AZURE_REGIONAL_READY_TTL_MS },
       );
     }
     return this.upsertNsg(
