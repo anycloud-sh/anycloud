@@ -7,6 +7,7 @@
     "Microsoft.Compute/disks/read",
     "Microsoft.Compute/disks/write",
     "Microsoft.Compute/locations/communityGalleries/images/versions/read",
+    "Microsoft.Compute/locations/placementScores/generate/action",
     "Microsoft.Compute/locations/publishers/artifacttypes/offers/skus/versions/read",
     "Microsoft.Compute/locations/usages/read",
     "Microsoft.Compute/register/action",

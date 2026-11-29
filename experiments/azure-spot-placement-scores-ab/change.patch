@@ -1,0 +1,219 @@
+diff --git a/src/api/services/gateways/azure.ts b/src/api/services/gateways/azure.ts
+index ace31b4a2..ce3e56497 100644
+--- a/src/api/services/gateways/azure.ts
++++ b/src/api/services/gateways/azure.ts
+@@ -113,7 +113,10 @@ import {
+   type MemoizeAsyncTtlEntry,
+ } from '../../../shared/utils.js';
+ import { AzureQuotaProvider } from '../quota/azure.js';
+-import type { PipelinePolicy } from '@azure/core-rest-pipeline';
++import {
++  createPipelineRequest,
++  type PipelinePolicy,
++} from '@azure/core-rest-pipeline';
+ import {
+   armClientOptions,
+   armFastPollClientOptions,
+@@ -638,9 +641,43 @@ const AZURE_CREDENTIAL_PROPAGATION_RETRY_TIMING = {
+ interface PreflightSweep {
+   insufficientByVmType: Map<string, Set<string>>;
+   unknownByVmType: Map<string, Set<string>>;
++  /** Spot placement scores by VM type; empty on-demand or when unread. */
++  scoresByVmType: Map<string, AzureSpotScores>;
+   complete: boolean;
+ }
+ 
++/**
++ * Azure's regional spot placement scores for one VM type: High 3, Medium 2,
++ * Low 1. A region Azure didn't score, or scored DataNotFoundOrStale or
++ * RestrictedSkuNotAvailable, counts as 0.
++ */
++interface AzureSpotScores {
++  at: number;
++  regions: Map<string, number>;
++}
++
++const AZURE_SPOT_SCORE_VALUES: Record<string, number> = {
++  High: 3,
++  Medium: 2,
++  Low: 1,
++};
++/**
++ * Scores per subscription and VM type, read by the candidate preflight.
++ * Azure asks callers to keep them at least 15 minutes.
++ */
++const azureSpotScores = new Map<string, AzureSpotScores>();
++/**
++ * When a subscription's score read last failed. A refusal (no
++ * Microsoft.Compute/locations/placementScores/generate/action) or throttling
++ * repeats within minutes, so the read waits out the TTL.
++ */
++const azureSpotScoreFailures = new Map<string, number>();
++const AZURE_SPOT_SCORES_TTL_MS = 15 * 60_000;
++/** A score read that outlasts this is skipped, keeping the order. */
++const AZURE_SPOT_SCORES_TIMEOUT_MS = 3_000;
++/** A placement score request scores at most 8 regions. */
++const AZURE_SPOT_SCORES_MAX_REGIONS = 8;
++
+ const PREFLIGHT_REGISTRATION_WAIT_TIMEOUT_MS = 5_000;
+ const preflightSweepCache =
+   new CandidatePreflightCache<PreflightSweep | null>();
+@@ -648,6 +685,8 @@ const preflightSweepCache =
+ /** Test-only: clear the process-wide preflight-sweep cache. */
+ export function resetAzurePreflightSweeps(): void {
+   preflightSweepCache.clear();
++  azureSpotScores.clear();
++  azureSpotScoreFailures.clear();
+ }
+ 
+ /**
+@@ -965,6 +1004,10 @@ export class Azure {
+           CandidateRegionAvailability.Unknown
+         );
+       },
++      score: (sweep, candidate) =>
++        sweep?.scoresByVmType
++          .get(candidate.vmType)
++          ?.regions.get(candidate.region) ?? 0,
+     });
+   }
+ 
+@@ -1056,6 +1099,18 @@ export class Azure {
+       return null;
+     }
+ 
++    // Scores are read alongside the quotas under their own short deadline, so
++    // a slow or throttled score read can't cost the sweep its quota filter.
++    const scoresByVmType = new Map<string, AzureSpotScores>();
++    const scoresRead = spot
++      ? Promise.all(
++          [...regionsByVmType].map(async ([vmType, regions]) => {
++            const scores = await this.spotScores(vmType, [...regions], signal);
++            if (scores) scoresByVmType.set(vmType, scores);
++          }),
++        )
++      : undefined;
++
+     await Promise.all(
+       [...regionsByVmType].map(async ([vt, regionSet]) => {
+         const regionsInUse = [...regionSet];
+@@ -1111,13 +1166,107 @@ export class Azure {
+       }),
+     );
+ 
++    await scoresRead;
++
+     return {
+       insufficientByVmType,
+       unknownByVmType,
++      scoresByVmType,
+       complete,
+     };
+   }
+ 
++  /**
++   * The VM type's regional spot placement scores, from the cache when it is
++   * fresh and covers these regions. Undefined when Azure refuses or fails the
++   * read (for example a role without placementScores/generate/action) or
++   * failed it within the TTL: the launch then keeps the price order.
++   */
++  private async spotScores(
++    vmType: string,
++    regions: string[],
++    signal: AbortSignal,
++  ): Promise<AzureSpotScores | undefined> {
++    const subscriptionId = (this.azConfig.credentials as AzureConnectionCreds)
++      .subscriptionId;
++    const key = `${subscriptionId}|${vmType}`;
++    const cached = azureSpotScores.get(key);
++    if (
++      cached &&
++      Date.now() - cached.at < AZURE_SPOT_SCORES_TTL_MS &&
++      regions.every((region) => cached.regions.has(region))
++    ) {
++      return cached;
++    }
++    const failedAt = azureSpotScoreFailures.get(key);
++    if (failedAt && Date.now() - failedAt < AZURE_SPOT_SCORES_TTL_MS) return;
++    const scores: AzureSpotScores = {
++      at: Date.now(),
++      regions: new Map(regions.map((region) => [region, 0])),
++    };
++    try {
++      this.initializeClients();
++      const abortSignal = AbortSignal.any([
++        signal,
++        AbortSignal.timeout(AZURE_SPOT_SCORES_TIMEOUT_MS),
++      ]);
++      await Promise.all(
++        Array.from(
++          { length: Math.ceil(regions.length / AZURE_SPOT_SCORES_MAX_REGIONS) },
++          async (_, i) => {
++            const chunk = regions.slice(
++              i * AZURE_SPOT_SCORES_MAX_REGIONS,
++              (i + 1) * AZURE_SPOT_SCORES_MAX_REGIONS,
++            );
++            const request = createPipelineRequest({
++              url: `${this.computeClient.$host}/subscriptions/${subscriptionId}/providers/Microsoft.Compute/locations/${chunk[0]}/placementScores/spot/generate?api-version=2025-06-05`,
++              method: 'POST',
++              body: JSON.stringify({
++                desiredLocations: chunk,
++                desiredSizes: [{ sku: vmType }],
++                desiredCount: 1,
++                availabilityZones: false,
++              }),
++              abortSignal,
++            });
++            request.headers.set('Content-Type', 'application/json');
++            const response = await this.computeClient.sendRequest(request);
++            if (response.status !== 200) {
++              throw Object.assign(
++                new Error(
++                  `Spot placement scores failed with ${response.status}`,
++                ),
++                { statusCode: response.status },
++              );
++            }
++            const { placementScores = [] } = JSON.parse(
++              response.bodyAsText ?? '{}',
++            ) as { placementScores?: { region?: string; score?: string }[] };
++            for (const { region, score } of placementScores) {
++              if (!region) continue;
++              scores.regions.set(
++                region,
++                Math.max(
++                  scores.regions.get(region) ?? 0,
++                  AZURE_SPOT_SCORE_VALUES[score ?? ''] ?? 0,
++                ),
++              );
++            }
++          },
++        ),
++      );
++    } catch (error) {
++      if (!signal.aborted) azureSpotScoreFailures.set(key, Date.now());
++      log.warn('Failed to read Azure spot placement scores; keeping order', {
++        vmType,
++        error: errorMessage(error),
++      });
++      return undefined;
++    }
++    azureSpotScores.set(key, scores);
++    return scores;
++  }
++
+   /**
+    * Generate resource tags in Azure format
+    */
+diff --git a/src/shared/cloud-policies/azure-anycloud-role.json b/src/shared/cloud-policies/azure-anycloud-role.json
+index 3e1143bd6..9bad0ec7a 100644
+--- a/src/shared/cloud-policies/azure-anycloud-role.json
++++ b/src/shared/cloud-policies/azure-anycloud-role.json
+@@ -7,6 +7,7 @@
+     "Microsoft.Compute/disks/read",
+     "Microsoft.Compute/disks/write",
+     "Microsoft.Compute/locations/communityGalleries/images/versions/read",
++    "Microsoft.Compute/locations/placementScores/generate/action",
+     "Microsoft.Compute/locations/publishers/artifacttypes/offers/skus/versions/read",
+     "Microsoft.Compute/locations/usages/read",
+     "Microsoft.Compute/register/action",
