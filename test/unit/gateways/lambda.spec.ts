@@ -157,6 +157,8 @@ import { sleep } from '../../../src/shared/utils';
 import { VMCreationError } from '../../../src/api/services/codes';
 import { ResourceStateIndeterminateError } from '../../../src/shared/errors';
 import { TEST_RESOURCE_SWEEP_OPTIONS } from '../../helpers/resource-sweep-policy';
+import { CI_RESOURCE_SWEEP_POLICY } from '../../../ci/cleanup/policy';
+import { TEST_API_IDENTITY_PREFIX } from '../../../src/api/services/api-identity.js';
 import { makeNewVMProps } from '../helpers/fixtures';
 
 type FetchMock = Mock<typeof fetch>;
@@ -2535,6 +2537,36 @@ describe('Lambda fetch-backed behaviour', () => {
       const result = await sweepLambda();
       expect(result.vmIds).toContain(orphanId);
       expect(terminated).toContain(orphanId);
+    });
+
+    // The e2e harness's local API names its owner `local:<identity>`; only the
+    // owner-API tag tells a test API's leftover from a real local API's VM.
+    it("reclaims a test API's old instance for CI, but not a real local API's", async () => {
+      const oldSec = Math.floor(Date.now() / 1000) - 4 * 60 * 60;
+      const instance = (id: string, apiIdentity: string) =>
+        activeInstance(id, {
+          name: `ac|local:${apiIdentity}|${oldSec}|abc123`,
+          tags: [{ key: LAMBDA_TAG_OWNER_API, value: apiIdentity }],
+        });
+      const testApi = instance(
+        '11111111111111111111111111111111',
+        `${TEST_API_IDENTITY_PREFIX}0123456789abcdef`,
+      );
+      const realApi = instance(
+        '22222222222222222222222222222222',
+        '0123456789abcdef0123456789abcdef',
+      );
+      fetchMock.mockImplementation(async (input, init) =>
+        isList(String(input), init?.method ?? 'GET')
+          ? pagedList(String(input), [testApi, realApi], [])
+          : jsonResponse({ data: {} }),
+      );
+
+      const result = await makeLambda().sweeper().sweepResources({
+        policy: CI_RESOURCE_SWEEP_POLICY,
+        dryRun: true,
+      });
+      expect(result.vmIds).toEqual([testApi.id]);
     });
 
     it('adopts a tagged instance that is only on page 2', async () => {
