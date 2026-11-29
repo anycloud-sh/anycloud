@@ -8,9 +8,9 @@
   GCP's stall to its serial console, and run 45242641541 (`aed67c660`)
   measured that cut, interleaved, ten Jobs per arm. Runs 46196339373 and
   46198124284 (2026-11-28) re-measured on today's runner types, with the
-  launch. Run 46232792188 (`a7560a9b6`, 2026-11-29) measured Azure's launch
-  cut against its baseline and a 1 TB disk for the pull, interleaved, ten
-  Jobs per arm. Every run gave marks from all its Jobs and confirmed cleanup.
+  launch. Runs 46232792188 and 46235597993 (`a7560a9b6`, 2026-11-29) measured Azure's
+  launch cut against its baseline and a 1 TB disk for the pull, interleaved,
+  ten Jobs per arm. Every run gave marks from all its Jobs and confirmed cleanup.
   The results are below.
 - Decision record: backmesh/backmesh#97, row C14. A backmesh runner's
   queued→first step is 44 s against GitHub's 4 s; 18–22 s of it is between
@@ -372,8 +372,14 @@ labelled:
   container start only by 4.2 s (U=82, p=0.001): the pull now ends nearer
   the user data's other steps. Cobalt's P10 already writes at 127 MB/s,
   above P10's 100 MB/s cap, likely its credit-based burst.
-- `D4s_v5` on P30 (`ap30`) didn't run: our `DSv5` quota of 10 vCPUs fits two
-  of its VMs at once, which the two arms took.
+- **`D4s_v5` on P30.** Run 46235597993 (`a7560a9b6`, `["run", "azure",
+"ap30", "--count=1", "--rounds=10"]`, with the launch cut, no baseline)
+  ran `azure` and `ap30` interleaved, ten rounds; our `DSv5` quota fits two
+  of these VMs at once. Every Job gave marks and completed, and cleanup left
+  0 VMs. P30 wrote at 164 MB/s against P10's 96 and cut the pull from 45.3
+  to 27.3 s (U=0, p=0.0002), kernel to container start from 60.6 to 47.6 s
+  (U=7, p=0.001) and submit to container start from 82.5 to 70.6 s (U=9,
+  p=0.002).
 
 ## Cost
 
@@ -382,7 +388,8 @@ prices of $0.17–0.20 an hour. The interleaved run's 40 VMs cost about $3,
 the serial-console A/B's 20 about $1.50, and the diagnose runs' 10 under $1.
 The 2026-11-28 runs' 50 VMs, each up for 2–4 minutes, cost under $1. Run
 46232792188's 60 VMs, each up for 2–4 minutes, cost about $1, and its P30
-disks about $3 more, as Azure bills a managed disk by the hour.
+disks about $3 more, as Azure bills a managed disk by the hour. Run
+46235597993's 20 VMs cost under $1 and its P30s about $2.
 
 A Job's disk, at Azure's list prices (East US 2, pay as you go, by the hour): P10
 (100 GB) $0.027 an hour, P20 (512 GB) $0.10, P30 (1 TB) $0.185, against $0.19
