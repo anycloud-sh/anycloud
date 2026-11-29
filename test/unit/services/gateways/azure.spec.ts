@@ -3329,6 +3329,93 @@ describe('Azure candidate region filter', () => {
     ).resolves.toEqual(candidates);
     expect(getInsufficientQuotaRegionsMock).not.toHaveBeenCalled();
   });
+
+  const withScores = (sendRequest: ReturnType<typeof vi.fn>): Azure => {
+    const azure = makeAzure();
+    azure.computeClient = fakeSdkClient({
+      $host: 'https://management.azure.com',
+      sendRequest,
+    });
+    return azure;
+  };
+  const scored = (scores: Record<string, string>) => ({
+    status: 200,
+    bodyAsText: JSON.stringify({
+      placementScores: Object.entries(scores).map(([region, score]) => ({
+        sku: 'Standard_D2s_v5',
+        region,
+        score,
+        isQuotaAvailable: true,
+      })),
+    }),
+  });
+
+  it('orders spot regions by placement score, keeping price order among equals', async () => {
+    const sendRequest = vi.fn().mockResolvedValue(
+      scored({
+        eastus: 'Low',
+        eastus2: 'High',
+        moonregion: 'DataNotFoundOrStale',
+      }),
+    );
+
+    await expect(
+      filterCandidateRegions(
+        withScores(sendRequest),
+        candidates,
+        true,
+        'workload-id',
+      ),
+    ).resolves.toEqual([candidates[1], candidates[0], candidates[2]]);
+    const [request] = sendRequest.mock.calls[0]!;
+    expect(request.method).toBe('POST');
+    expect(request.url).toBe(
+      'https://management.azure.com/subscriptions/sub/providers/Microsoft.Compute/locations/eastus/placementScores/spot/generate?api-version=2025-06-05',
+    );
+    expect(JSON.parse(request.body)).toEqual({
+      desiredLocations: ['eastus', 'eastus2', 'moonregion'],
+      desiredSizes: [{ sku: 'Standard_D2s_v5' }],
+      desiredCount: 1,
+      availabilityZones: false,
+    });
+  });
+
+  it('reads no scores on-demand', async () => {
+    const sendRequest = vi.fn();
+
+    await expect(
+      filterCandidateRegions(
+        withScores(sendRequest),
+        candidates,
+        false,
+        'workload-id',
+      ),
+    ).resolves.toEqual(candidates);
+    expect(sendRequest).not.toHaveBeenCalled();
+  });
+
+  it('keeps price order without the score permission and remembers the refusal', async () => {
+    const sendRequest = vi.fn().mockResolvedValue({ status: 403 });
+
+    await expect(
+      filterCandidateRegions(
+        withScores(sendRequest),
+        candidates,
+        true,
+        'deploy-1',
+      ),
+    ).resolves.toEqual(candidates);
+    await expect(
+      filterCandidateRegions(
+        withScores(sendRequest),
+        candidates.slice(0, 2),
+        true,
+        'deploy-2',
+      ),
+    ).resolves.toEqual(candidates.slice(0, 2));
+    expect(sendRequest).toHaveBeenCalledOnce();
+    expect(getInsufficientQuotaRegionsMock).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('Azure Timestamp tagging', () => {

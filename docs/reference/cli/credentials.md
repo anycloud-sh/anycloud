@@ -602,8 +602,16 @@ The delete actions are used only to clean up after a failed generation.
 The Anycloud role is everything Anycloud does with an Azure service principal:
 launch, recover and delete VMs and their networks, create the storage account
 and its Buckets, read the account key that signs each VM's Bucket token, and
-read regions, quotas and costs. Azure VMs get no managed identity, so the role
-grants no role-assignment or identity action. Contributor also covers it.
+read regions, quotas, spot placement scores and costs. Azure VMs get no
+managed identity, so the role grants no role-assignment or identity action.
+Contributor also covers it.
+
+An existing role connection gets a newly published action, such as
+`Microsoft.Compute/locations/placementScores/generate/action`, when
+`anycloud credentials new NAME --provider azure --role --apply --overwrite`
+runs the deployment again, which updates its role in place. For a hand-made
+`Anycloud` role, run
+`az role definition update --role-definition azure-anycloud-role.json`.
 
 To create it, replace `<subscription-id>` in `AssignableScopes`, then run
 `az role definition create --role-definition azure-anycloud-role.json` and

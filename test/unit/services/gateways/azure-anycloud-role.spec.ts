@@ -20,6 +20,10 @@ const ACTIONS_BY_OPERATION: Record<string, string[]> = {
   'arm-compute:Disks.beginDelete': ['Microsoft.Compute/disks/delete'],
   'arm-compute:Disks.beginUpdate': ['Microsoft.Compute/disks/write'],
   'arm-compute:Disks.listByResourceGroup': ['Microsoft.Compute/disks/read'],
+  // The spot placement score request, the only raw Compute request.
+  'arm-compute:ComputeManagementClient.sendRequest': [
+    'Microsoft.Compute/locations/placementScores/generate/action',
+  ],
   'arm-compute:ResourceSkus.list': ['Microsoft.Compute/skus/read'],
   'arm-compute:UsageOperations.list': [
     'Microsoft.Compute/locations/usages/read',
