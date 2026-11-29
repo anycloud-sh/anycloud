@@ -20,6 +20,7 @@ import {
   apiIngressHelmChart,
   clusterApiUrl,
   clusterHostname,
+  helmJobName,
 } from './api-ingress.js';
 
 /**
@@ -89,7 +90,7 @@ const CRD_WAIT_SECONDS = 180;
 const RELEASE_WAIT_SECONDS = 15 * 60;
 /** The boot's exit when the API release failed; the unit doesn't restart on it. */
 const RELEASE_FAILED_EXIT = 70;
-const HELM_INSTALL_JOB_NAME = `helm-install-${SYSTEM_RELEASE_HELM_CHART_NAME}`;
+const HELM_INSTALL_JOB_NAME = helmJobName(SYSTEM_RELEASE_HELM_CHART_NAME);
 const BOOT_UNIT = 'anycloud-boot.service';
 /** The API's Pods, which alone reach the metadata service (the chart's selector label). */
 const API_POD_LABEL = 'app.kubernetes.io/name';
@@ -494,6 +495,7 @@ for attempt in $(seq 1 120); do
   [ "$(${K3S_BINARY} kubectl get --raw=/readyz --request-timeout=10s 2>/dev/null)" = "ok" ] && break
   sleep 5
 done
+log "K3s started"
 
 # 3. The Node label only the API selects on, then the manifests, with
 #    what only this host knows filled in.
@@ -535,14 +537,41 @@ create() {
     log "$out"; sleep 5
   done
 }
+# A stalled chart install's state, for the console capture: Pods, events,
+# the install Job's log and K3s's image pull errors, none of them secret.
+diagnose() {
+  local namespace=$1 job=$2
+  log "diagnosis of $namespace/$job:"
+  {
+    ${K3S_BINARY} kubectl get pods -A -o wide
+    ${K3S_BINARY} kubectl get events -A --sort-by=.lastTimestamp | tail -n 40
+    ${K3S_BINARY} kubectl -n "$namespace" logs "job/$job" --tail=40
+    journalctl -u ${K3S_UNIT} --no-pager -n 2000 | grep -E 'ErrImagePull|ImagePullBackOff|[Ff]ailed to pull' | cut -c1-400 | tail -n 20
+  } 2>&1 || true
+}
 create 20-ingress
+log "waiting for ${API_INGRESS_CRD}"
 # An IngressRoute before its CRD fails the release (abort: no upgrade).
 crd_deadline=$(( $(date +%s) + ${CRD_WAIT_SECONDS} ))
 until ${K3S_BINARY} kubectl wait --for=condition=established crd/${API_INGRESS_CRD} --timeout=10s >/dev/null 2>&1; do
-  if [ "$(date +%s)" -ge "$crd_deadline" ]; then log "${API_INGRESS_CRD} not Established in ${CRD_WAIT_SECONDS / 60} minutes"; exit 1; fi
+  if [ "$(date +%s)" -ge "$crd_deadline" ]; then
+    log "${API_INGRESS_CRD} not Established in ${CRD_WAIT_SECONDS / 60} minutes"
+    diagnose kube-system ${helmJobName(API_INGRESS_RELEASE)}
+    # No install Job means helm-controller never saw the chart: a watch
+    # event the apiserver's cache dropped (kine#731). Restarting K3s once
+    # rebuilds the cache from a fresh list; then the unit runs again.
+    if [ ! -e ${STATE}/k3s-restarted-for-ingress ] &&
+       grep -q NotFound <<<"$(${K3S_BINARY} kubectl -n kube-system get job/${helmJobName(API_INGRESS_RELEASE)} 2>&1)"; then
+      log "no ${helmJobName(API_INGRESS_RELEASE)} Job; restarting K3s once"
+      touch ${STATE}/k3s-restarted-for-ingress
+      systemctl restart ${K3S_UNIT}
+    fi
+    exit 1
+  fi
   sleep 5
 done
 create 30-api
+log "waiting for the API's Helm release"
 # Deployed once (latest revision); failed stops the unit, slow retries.
 if [ ! -e ${STATE}/release-deployed ]; then
   release_deadline=$(( $(date +%s) + ${RELEASE_WAIT_SECONDS} ))
@@ -550,9 +579,16 @@ if [ ! -e ${STATE}/release-deployed ]; then
     status=$(${K3S_BINARY} kubectl -n ${SYSTEM_RELEASE_NAMESPACE} get secret -l owner=helm,name=${SYSTEM_RELEASE_HELM_CHART_NAME} -o jsonpath='{range .items[*]}{.metadata.labels.version} {.metadata.labels.status}{"\\n"}{end}' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2 || true)
     case "$status" in
       deployed) touch ${STATE}/release-deployed; break ;;
-      failed) log "the API's Helm release failed (${HELM_INSTALL_JOB_NAME})"; exit ${RELEASE_FAILED_EXIT} ;;
+      failed)
+        log "the API's Helm release failed (${HELM_INSTALL_JOB_NAME})"
+        diagnose ${SYSTEM_RELEASE_NAMESPACE} ${HELM_INSTALL_JOB_NAME}
+        exit ${RELEASE_FAILED_EXIT} ;;
     esac
-    if [ "$(date +%s)" -ge "$release_deadline" ]; then log "the API's Helm release is '$status' after ${RELEASE_WAIT_SECONDS / 60} minutes"; exit 1; fi
+    if [ "$(date +%s)" -ge "$release_deadline" ]; then
+      log "the API's Helm release is '$status' after ${RELEASE_WAIT_SECONDS / 60} minutes"
+      diagnose ${SYSTEM_RELEASE_NAMESPACE} ${HELM_INSTALL_JOB_NAME}
+      exit 1
+    fi
     sleep 5
   done
 fi

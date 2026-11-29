@@ -212,10 +212,17 @@ export async function proveHostedChartRepair(input: {
               name: 'v1alpha1',
               served: true,
               storage: true,
+              // Declares spec, as Traefik's own CRD does: the Helm 4 Job
+              // applies server-side, which refuses undeclared fields.
               schema: {
                 openAPIV3Schema: {
                   type: 'object',
-                  'x-kubernetes-preserve-unknown-fields': true,
+                  properties: {
+                    spec: {
+                      type: 'object',
+                      'x-kubernetes-preserve-unknown-fields': true,
+                    },
+                  },
                 },
               },
             },

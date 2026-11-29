@@ -466,6 +466,93 @@ describe('management VM boot script', () => {
     );
   });
 
+  it('leaves a stalled Traefik install’s state on the console when its CRD never comes, then retries', () => {
+    const body = managementBootBody(input());
+    const diagnose = /\ndiagnose\(\) \{\n[\s\S]*?\n\}\n/.exec(body)![0];
+    const wait = /\ncrd_deadline=[\s\S]*?\ndone\n/.exec(body)![0];
+    const dir = mkdtempSync(join(tmpdir(), 'boot-crd-'));
+    try {
+      // A K3s whose CRD never establishes, whose log read fails, and whose
+      // install Job exists only once the test writes job-exists.
+      writeFileSync(
+        join(dir, 'k3s'),
+        [
+          '#!/bin/bash',
+          'case "$*" in',
+          '  *"wait --for=condition=established"*) exit 1 ;;',
+          '  *"get pods -A"*) echo "helm-install-anycloud-api-ingress-x 0/1 ImagePullBackOff" ;;',
+          '  *"get events -A"*) echo "Failed to pull image rancher/klipper-helm: 429 Too Many Requests" ;;',
+          '  *"logs job/helm-install-anycloud-api-ingress"*) echo "no logs" >&2; exit 1 ;;',
+          `  *"get job/helm-install-anycloud-api-ingress"*) [ -e ${dir}/job-exists ] && exit 0; echo 'Error from server (NotFound): jobs.batch "helm-install-anycloud-api-ingress" not found' >&2; exit 1 ;;`,
+          '  *) exit 9 ;;',
+          'esac',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(dir, 'journalctl'),
+        [
+          '#!/bin/sh',
+          'echo \'E1129 kuberuntime_image.go:43] "Failed to pull image" image="rancher/klipper-helm"\'',
+          'echo \'level=error msg="error syncing helmchart: values: token=hunter2"\'',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(dir, 'systemctl'),
+        `#!/bin/sh\necho "$*" >> ${dir}/systemctl.log\n`,
+        { mode: 0o755 },
+      );
+      const local = (diagnose + wait)
+        .replaceAll('/usr/local/bin/k3s', join(dir, 'k3s'))
+        .replaceAll('/var/lib/anycloud/boot', dir)
+        .replaceAll('sleep 5', 'sleep 0')
+        .replace(/\$\(date \+%s\) \+ \d+/, '$(date +%s)');
+      const run = () =>
+        spawnSync(
+          'bash',
+          ['-c', `set -euo pipefail\nlog() { echo "$*"; }\n${local}`],
+          {
+            encoding: 'utf8',
+            env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+          },
+        );
+      const restarts = () =>
+        existsSync(join(dir, 'systemctl.log'))
+          ? readFileSync(join(dir, 'systemctl.log'), 'utf8')
+          : '';
+      const result = run();
+      // Exit 1, not 70: the unit restarts and waits again.
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stdout).toContain(
+        'ingressroutes.traefik.io not Established in 3 minutes',
+      );
+      expect(result.stdout).toContain(
+        'diagnosis of kube-system/helm-install-anycloud-api-ingress:',
+      );
+      expect(result.stdout).toContain('ImagePullBackOff');
+      expect(result.stdout).toContain('429 Too Many Requests');
+      expect(result.stdout).toContain('no logs');
+      expect(result.stdout).toContain('"Failed to pull image"');
+      // Only pull errors come from the journal, never a line with chart values.
+      expect(result.stdout).not.toContain('hunter2');
+      // No install Job: helm-controller missed the chart, so K3s restarts once.
+      expect(restarts()).toBe('restart k3s-anycloud.service\n');
+      expect(result.stdout).toContain(
+        'no helm-install-anycloud-api-ingress Job; restarting K3s once',
+      );
+      expect(run().status).toBe(1);
+      expect(restarts()).toBe('restart k3s-anycloud.service\n');
+      // With the Job there, a stall is the install's own: no restart.
+      rmSync(join(dir, 'k3s-restarted-for-ingress'));
+      writeFileSync(join(dir, 'job-exists'), '');
+      expect(run().status).toBe(1);
+      expect(restarts()).toBe('restart k3s-anycloud.service\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // Each read answers with the release's revisions as Helm labels them.
   it.each([
     [
@@ -526,7 +613,10 @@ describe('management VM boot script', () => {
       const run = (script: string) =>
         spawnSync(
           'bash',
-          ['-c', `set -euo pipefail\nlog() { echo "$*"; }\n${script}`],
+          [
+            '-c',
+            `set -euo pipefail\nlog() { echo "$*"; }\ndiagnose() { echo "diagnose $*"; }\n${script}`,
+          ],
           { encoding: 'utf8' },
         );
       const local = check
@@ -542,6 +632,12 @@ describe('management VM boot script', () => {
       expect(result.status, result.stdout + result.stderr).toBe(code);
       expect(existsSync(join(dir, 'release-deployed'))).toBe(marked);
       if (code === 70) expect(result.stdout).toContain('Helm release failed');
+      // A release that didn't deploy leaves its install's state on the console.
+      expect(
+        result.stdout.includes(
+          'diagnose anycloud-system helm-install-anycloud-api',
+        ),
+      ).toBe(!marked);
       // Once marked, a later boot doesn't ask again.
       if (marked) {
         rmSync(join(dir, 'k3s'));
