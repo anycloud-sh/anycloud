@@ -23,6 +23,18 @@ An Azure Job now requests its VM about 10 seconds after it starts provisioning, 
 
 AWS spot regions, once tried cheapest first, are now ordered by EC2's spot placement score, then price, so a VM may land somewhere slightly pricier. Existing role connections get the permission from `anycloud credentials new --role --apply`. Repeated `--vm-type` tries each type everywhere first.
 
+### Image stores on Azure's local NVMe disks
+
+On Azure VM types whose only local disk is NVMe, such as `Standard_D4pds_v6` and `Standard_D4ads_v6`, Jobs now keep container images on the first local disk instead of the OS disk, as types with a SCSI resource disk already did.
+
+### Azure v6 and v7 Jobs no longer retry a VM Azure is still creating
+
+A new Azure VM that reports itself stopped while Azure is still creating it is now waited out. Before, anycloud deleted it and retried as if capacity had run out, adding about 2.5 minutes to the Job's start.
+
+### Spot Jobs preempted during setup are replaced
+
+A spot VM reclaimed before its Job's container starts is now replaced at once, and doesn't count against `--max-retries`; a capped Job ends after five. Before, the Job waited minutes for the old VM's setup to time out, and with `--max-retries 0` it failed.
+
 ## 0.1.85
 
 ### Jobs and VMs run on Azure Arm
