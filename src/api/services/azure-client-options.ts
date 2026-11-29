@@ -1,5 +1,6 @@
 import type { CommonClientOptions } from '@azure/core-client';
 import type { PipelinePolicy } from '@azure/core-rest-pipeline';
+import { retryAfterMs } from '../../shared/retry-after.js';
 
 // ARM requests carry no default timeout, so a stalled connection holds its
 // promise tree (and everything it closes over) in memory indefinitely. This
@@ -32,8 +33,8 @@ export function armClientOptions(): CommonClientOptions {
 /**
  * The longest a long-running operation's poll waits, in seconds. The SDK's
  * poller sleeps for each poll response's `Retry-After`, and the Network
- * resource provider asks for 10 s on a VNet or public IP that is done in 1
- * or 2. A throttled (429) response keeps its own: the retry policy reads it.
+ * resource provider's waits held each Job's VNet create for 21 s, for a
+ * VNet ready in 2 to 4 (experiments/vm-boot-marks). A throttled (429) response keeps its own: the retry policy reads it.
  */
 const LRO_POLL_RETRY_AFTER_CAP_SECONDS = 1;
 
@@ -41,11 +42,11 @@ const lroPollIntervalCapPolicy: PipelinePolicy = {
   name: 'anycloudArmLroPollIntervalCap',
   sendRequest: async (request, next) => {
     const response = await next(request);
-    const seconds = Number(response.headers.get('retry-after'));
+    const waitMs = retryAfterMs(response.headers, Date.now());
     if (
       response.status < 300 &&
-      Number.isFinite(seconds) &&
-      seconds > LRO_POLL_RETRY_AFTER_CAP_SECONDS
+      waitMs !== undefined &&
+      waitMs > LRO_POLL_RETRY_AFTER_CAP_SECONDS * 1000
     ) {
       response.headers.set(
         'retry-after',
