@@ -9,7 +9,7 @@ import { WorkloadState } from '../../../src/shared/workload.js';
 import { walkToState, releaseTestVms } from '../../helpers/workload-store.js';
 import { resetTestStore } from '../utils';
 import { getDB } from '../../../src/api/services/repositories/db.js';
-import { makeMockCloud, makeMockVM } from '../helpers/fixtures';
+import { makeMockCloud, makeMockVM, TEST_GCP_CRED } from '../helpers/fixtures';
 import {
   buildJobIngressSpec,
   buildServeIngressSpec,
@@ -1002,7 +1002,7 @@ describe('vm-provisioner', () => {
     await prepareExistingVmWorkloadStorage(
       {
         cloudProvider: CloudType.GCP,
-        credentials: {},
+        credentials: TEST_GCP_CRED,
         region: 'europe-west10',
         vmType: 'e2-standard-4',
         outputBucket: 'output-bucket',
