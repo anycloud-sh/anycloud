@@ -3816,8 +3816,24 @@ describe('Azure.checkVMStatus', () => {
     expect(result.status).toBe('waiting');
   });
 
+  it.each(['Creating', 'Updating'])(
+    'waits on PowerState/stopped while the VM is %s',
+    async (provisioningState) => {
+      const azure = mockAzure(
+        [{ code: 'PowerState/stopped' }],
+        undefined,
+        provisioningState,
+      );
+      const result = await azure.checkVMStatus('test-vm');
+      expect(result.status).toBe('waiting');
+    },
+  );
+
   it('throws on terminal PowerState (stopped)', async () => {
     const azure = mockAzure([{ code: 'PowerState/stopped' }]);
+    await expect(azure.checkVMStatus('test-vm')).rejects.toThrow(
+      'VM test-vm provisioning failed: powerState=stopped, provisioningState=null',
+    );
     await expect(azure.checkVMStatus('test-vm')).rejects.toMatchObject({
       name: 'AzureVMStatusError',
       code: 'AzureVMStatusError',
