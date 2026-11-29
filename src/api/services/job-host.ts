@@ -32,6 +32,7 @@ import {
 } from './host-runtime/boot-marks.js';
 import { RX_BYTES_FUNCTION } from './host-runtime/pull-timing.js';
 import {
+  AZURE_LOCAL_NVME_MODEL,
   RESOURCE_DISK_PROBE,
   resourceDiskStoreInstallCommand,
 } from './resource-disk-store.js';
@@ -327,7 +328,8 @@ const RESOURCE_DISK_MOUNT_WAIT_SECONDS = 20;
  * time, fails: initializeVM decides, and the pull goes over SSH.
  */
 const STORES_READY = `stores_ready() {
-  [ -e /dev/disk/cloud/azure_resource-part1 ] || [ -e /dev/disk/azure/resource-part1 ] || return 0
+  [ -e /dev/disk/cloud/azure_resource-part1 ] || [ -e /dev/disk/azure/resource-part1 ] ||
+    grep -qs "${AZURE_LOCAL_NVME_MODEL}" /sys/block/nvme*/device/model || return 0
   m=
   for _ in $(seq ${RESOURCE_DISK_MOUNT_WAIT_SECONDS * 2}); do
     m=$(

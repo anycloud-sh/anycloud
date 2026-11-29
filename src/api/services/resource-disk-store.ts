@@ -5,7 +5,9 @@ import { PULL_CONTROL_TIMEOUT_MS } from '../config.js';
 // The Premium_LRS OS disk caps Azure GPU pulls at about 70 MB/s while each
 // pull writes about 21 GB. Azure's local resource disk has no
 // such cap, so on a type that has one the Docker and containerd stores are
-// bind-mounted onto it. A deallocation or redeploy hands the VM a fresh, empty
+// bind-mounted onto it. A SCSI one is mounted at /mnt by cloud-init; a type
+// whose only local disk is NVMe gets it raw, so LOCAL_NVME_MOUNT formats and
+// mounts it there. A deallocation or redeploy hands the VM a fresh, empty
 // resource disk; the boot unit below re-creates the store directories there
 // before either daemon starts, and the resumed Job re-pulls its image. Node
 // pool Nodes bind kubelet and K3s's containerd the same way.
@@ -16,17 +18,51 @@ const VM_HOST_STORES = {
   containerd: '/var/lib/containerd',
 };
 
-/** Prints `<mountpoint> <KiB> <root KiB>` when the resource disk is mounted.
- * Azure's udev rules name the disk under /dev/disk/cloud (cloud-init) or
- * /dev/disk/azure (WALinuxAgent, azure-vm-utils); no other cloud has them. */
+const LOCAL_DISK_SCRIPT = '/usr/local/sbin/anycloud-local-disk';
+
+/** The model of Azure's local NVMe disks (`... v2` on newer types). */
+export const AZURE_LOCAL_NVME_MODEL = 'Microsoft NVMe Direct Disk';
+
+/**
+ * Formats Azure's first local NVMe disk if it is raw (a new or deallocated
+ * VM's is) and mounts it at /mnt. It does nothing on a host with a SCSI
+ * resource disk, which cloud-init mounts at /mnt later in boot, or without a
+ * local NVMe disk, and it leaves a partitioned disk alone. Later local disks
+ * on larger sizes stay unused.
+ */
+export const LOCAL_NVME_MOUNT = [
+  'for l in /dev/disk/cloud/azure_resource* /dev/disk/azure/resource*; do',
+  '  [ -e "$l" ] && exit 0',
+  'done',
+  'for b in /sys/block/nvme*; do',
+  `  grep -qs "${AZURE_LOCAL_NVME_MODEL}" "$b/device/model" || continue`,
+  '  for p in "$b/${b##*/}"p*; do [ -e "$p" ] && continue 2; done',
+  '  mountpoint -q /mnt && exit 0',
+  '  dev=/dev/${b##*/}',
+  // 2: no filesystem or partition table; anything else is left alone.
+  '  blkid -p "$dev" >/dev/null 2>&1; rc=$?',
+  '  [ "$rc" = 2 ] && { mkfs.ext4 -q -F -E nodiscard "$dev" || exit 1; }',
+  '  [ "$rc" = 0 ] || [ "$rc" = 2 ] || exit 1',
+  '  mkdir -p /mnt && mount "$dev" /mnt',
+  '  exit',
+  'done',
+].join('\n');
+
+/** Prints `<mountpoint> <KiB> <root KiB>` when the resource disk is mounted,
+ * mounting a local NVMe disk first. Azure's udev rules name a SCSI one under
+ * /dev/disk/cloud (cloud-init) or /dev/disk/azure (WALinuxAgent,
+ * azure-vm-utils); no other cloud has them or Azure's NVMe model. */
 export const RESOURCE_DISK_PROBE = [
+  `(\n${LOCAL_NVME_MOUNT}\n) || exit 0`,
+  'target=',
+  'findmnt -n -o SOURCE /mnt | grep -q ^/dev/nvme && target=/mnt',
   'for link in /dev/disk/cloud/azure_resource-part1 /dev/disk/azure/resource-part1; do',
-  '  [ -e "$link" ] || continue',
+  '  [ -z "$target" ] && [ -e "$link" ] || continue',
   '  target=$(findmnt -n -o TARGET --source "$(readlink -f "$link")" | head -n 1)',
   '  [ -n "$target" ] || exit 0',
-  `  echo "$target $(df -Pk "$target" | awk 'NR==2 {print $2}') $(df -Pk / | awk 'NR==2 {print $2}')"`,
-  '  exit 0',
   'done',
+  '[ -n "$target" ] || exit 0',
+  `echo "$target $(df -Pk "$target" | awk 'NR==2 {print $2}') $(df -Pk / | awk 'NR==2 {print $2}')"`,
 ].join('\n');
 
 /** The resource disk's mount point, or null when the stores stay on the OS
@@ -50,8 +86,6 @@ export function resourceDiskStoreUnit(mount: string): string {
     '[Unit]',
     'Description=AnyCloud image stores on the Azure resource disk',
     `RequiresMountsFor=${mount}`,
-    // An unmounted disk leaves the daemons on the OS disk instead of failing them.
-    `ConditionPathIsMountPoint=${mount}`,
     // Ubuntu's walinuxagent writes a read-only, immutable warning file to a
     // fresh disk's mount point, which it reads from /proc/mounts. Once the
     // stores are bound, that lookup also returns them, and the warning makes
@@ -62,7 +96,10 @@ export function resourceDiskStoreUnit(mount: string): string {
     '[Service]',
     'Type=oneshot',
     'RemainAfterExit=yes',
-    `ExecStart=/bin/sh -c '${binds}'`,
+    // A deallocated VM's local NVMe disk comes back raw.
+    `ExecStartPre=-/bin/sh ${LOCAL_DISK_SCRIPT}`,
+    // An unmounted disk leaves the daemons on the OS disk instead of failing them.
+    `ExecStart=/bin/sh -c 'mountpoint -q ${mount} || exit 0; ${binds}'`,
     '',
     '[Install]',
     'WantedBy=multi-user.target',
@@ -76,6 +113,7 @@ export function resourceDiskStoreInstallCommand(mount: string): string {
   return [
     'set -eu',
     `systemctl is-active --quiet ${STORE_UNIT} && exit 0`,
+    `cat > ${LOCAL_DISK_SCRIPT} << 'SCRIPT_EOF'\n${LOCAL_NVME_MOUNT}\nSCRIPT_EOF`,
     `cat > /etc/systemd/system/${STORE_UNIT} << 'UNIT_EOF'\n${resourceDiskStoreUnit(mount)}\nUNIT_EOF`,
     ...Object.keys(VM_HOST_STORES).flatMap((store) => [
       `mkdir -p /etc/systemd/system/${store}.service.d`,

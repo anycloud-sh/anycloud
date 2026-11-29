@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  LOCAL_NVME_MOUNT,
   RESOURCE_DISK_PROBE,
   resourceDiskStoreInstallCommand,
   resourceDiskStoreMount,
@@ -52,6 +53,7 @@ describe('resource disk store unit', () => {
       .find((line) => line.startsWith('ExecStart='))!
       .slice('ExecStart='.length);
     for (const script of [
+      LOCAL_NVME_MOUNT,
       RESOURCE_DISK_PROBE,
       resourceDiskStoreInstallCommand('/mnt'),
       execStart,
@@ -71,6 +73,17 @@ describe('resource disk store unit', () => {
     expect(unit).toContain('After=ephemeral-disk-warning.service');
     expect(unit).toContain('RequiresMountsFor=/mnt');
     expect(unit).toContain('WantedBy=multi-user.target');
+    // A deallocated v6 VM's local NVMe disk is raw again at boot.
+    expect(unit).toContain(
+      'ExecStartPre=-/bin/sh /usr/local/sbin/anycloud-local-disk',
+    );
+    expect(resourceDiskStoreInstallCommand('/mnt')).toContain(
+      `cat > /usr/local/sbin/anycloud-local-disk << 'SCRIPT_EOF'\n${LOCAL_NVME_MOUNT}\n`,
+    );
+    // An unmounted disk leaves the stores on the OS disk.
+    expect(unit).toContain(
+      "ExecStart=/bin/sh -c 'mountpoint -q /mnt || exit 0;",
+    );
     for (const store of ['docker', 'containerd']) {
       expect(unit).toContain(`install -d -m 0711 /mnt/anycloud/${store}`);
       expect(unit).toContain(
