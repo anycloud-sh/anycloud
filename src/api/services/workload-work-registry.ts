@@ -40,6 +40,11 @@ export function abortWorkloadSetup(workloadId: string): void {
   setupAborts.get(workloadId)?.abort();
 }
 
+/** Run work, and whatever it schedules, outside any step's setup signal. */
+export function outsideSetup<T>(work: () => T): T {
+  return setupSignal.exit(work);
+}
+
 /** The signal of the setup this code runs in, if any. */
 export function currentSetupSignal(): AbortSignal | undefined {
   return setupSignal.getStore();

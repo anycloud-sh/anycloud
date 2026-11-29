@@ -263,6 +263,12 @@ export const PINNED_PROVISIONING_REJECTION_MAX_ATTEMPTS = 3;
  */
 export const UNUSABLE_GPU_MAX_RETRIES = 3;
 
+/**
+ * A VM Job with --max-retries is replaced at most this many times for a VM
+ * reclaimed or lost during setup, which the cap itself doesn't count.
+ */
+export const SETUP_RECOVERY_MAX_RETRIES = 5;
+
 /** Maximum number of workloads admitted into an active deploy-pipeline state */
 export const MAX_ACTIVE_DEPLOY_PIPELINES = 50;
 

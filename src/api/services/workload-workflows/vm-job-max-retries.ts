@@ -1,11 +1,16 @@
 import type { WorkloadEventMetadataInput } from '../workload-event-metadata.js';
 import type { StoredWorkload } from '../workload-record.js';
 import { WorkloadState, type EndReason } from '../../../shared/workload.js';
+import { SETUP_RECOVERY_MAX_RETRIES } from '../../config.js';
 
 /** The reads and the outcome write the VM Job's own retry cap needs. */
 interface VmJobMaxRetriesPersistence {
   store: { lastVmPreempted(workloadId: string): Promise<boolean> };
-  events: { countDisruptions(workloadId: string): Promise<number> };
+  events: {
+    countRecoveries(
+      workloadId: string,
+    ): Promise<{ disruptions: number; setup: number }>;
+  };
   outcomes: {
     publishTerminalOutcome(
       workloadId: string,
@@ -20,14 +25,21 @@ interface VmJobMaxRetriesPersistence {
   };
 }
 
-/** Whether a VM Job's disruptions so far exceed its own --max-retries. */
+/**
+ * Why a VM Job is past its own --max-retries, or null: its disruptions exceed
+ * the cap, or its setup was reclaimed or lost more than
+ * SETUP_RECOVERY_MAX_RETRIES times.
+ */
 export async function pastMaxRetries(
   events: VmJobMaxRetriesPersistence['events'],
   { id, maxRetries }: Pick<StoredWorkload, 'id' | 'maxRetries'>,
-): Promise<boolean> {
-  return (
-    maxRetries !== null && (await events.countDisruptions(id)) > maxRetries
-  );
+): Promise<string | null> {
+  if (maxRetries === null) return null;
+  const { disruptions, setup } = await events.countRecoveries(id);
+  if (disruptions > maxRetries) return `max retries (${maxRetries}) reached`;
+  return setup > SETUP_RECOVERY_MAX_RETRIES
+    ? `setup lost its VM more than ${SETUP_RECOVERY_MAX_RETRIES} times`
+    : null;
 }
 
 /**
@@ -42,13 +54,12 @@ export async function endAtMaxRetries(
   workload: Pick<StoredWorkload, 'id' | 'maxRetries'>,
   state: WorkloadState,
 ): Promise<{ disposition: 'completed' | 'stale' } | null> {
-  const { id, maxRetries } = workload;
-  if (
-    state !== WorkloadState.Recovering ||
-    !(await pastMaxRetries(events, workload))
-  ) {
-    return null;
-  }
+  const { id } = workload;
+  const reason =
+    state === WorkloadState.Recovering
+      ? await pastMaxRetries(events, workload)
+      : null;
+  if (!reason) return null;
   const endReason: EndReason = (await store.lastVmPreempted(id))
     ? 'reclaimed'
     : 'lost';
@@ -60,7 +71,7 @@ export async function endAtMaxRetries(
     {
       endReason,
       lastAttemptEndReason: endReason,
-      metadata: { reason: `max retries (${maxRetries}) reached` },
+      metadata: { reason },
     },
   );
   return { disposition: published ? 'completed' : 'stale' };

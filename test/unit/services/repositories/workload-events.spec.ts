@@ -45,7 +45,7 @@ describe('WorkloadEventStore', () => {
     );
   });
 
-  describe('countDisruptions', () => {
+  describe('countRecoveries', () => {
     it('counts Recovering events that interrupted the program since the latest resubmission', async () => {
       const id = 'recovery-count';
       await createWorkload(getDB(), {
@@ -73,11 +73,17 @@ describe('WorkloadEventStore', () => {
         await event(setup);
         await event(WorkloadState.Recovering);
       }
-      expect(await eventLog().countDisruptions(id)).toBe(2);
+      expect(await eventLog().countRecoveries(id)).toEqual({
+        disruptions: 2,
+        setup: 3,
+      });
       await event(WorkloadState.Queued, 'resubmitted');
       await event(WorkloadState.Running);
       await event(WorkloadState.Recovering);
-      expect(await eventLog().countDisruptions(id)).toBe(1);
+      expect(await eventLog().countRecoveries(id)).toEqual({
+        disruptions: 1,
+        setup: 0,
+      });
       // The flags round-trip through the record.
       expect(
         (await queries().getWorkload(id))?.requireNestedVirtualization,

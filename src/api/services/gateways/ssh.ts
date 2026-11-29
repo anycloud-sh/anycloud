@@ -806,9 +806,8 @@ export class SSHManager implements VmTransport {
             host: this.host,
             command: command.slice(0, 100),
           }),
-        shouldRetry: (error) =>
-          !(error instanceof SSHUserSessionCapacityError) &&
-          !currentSetupSignal()?.aborted,
+        shouldRetry: (error) => !(error instanceof SSHUserSessionCapacityError),
+        signal: currentSetupSignal(),
       },
     );
 
@@ -864,9 +863,8 @@ export class SSHManager implements VmTransport {
             path,
             bytes: payload.length,
           }),
-        shouldRetry: (error) =>
-          !(error instanceof SSHUserSessionCapacityError) &&
-          !currentSetupSignal()?.aborted,
+        shouldRetry: (error) => !(error instanceof SSHUserSessionCapacityError),
+        signal: currentSetupSignal(),
       },
     );
 

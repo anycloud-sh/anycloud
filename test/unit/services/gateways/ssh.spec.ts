@@ -247,7 +247,7 @@ describe('SSHManager command semantics', () => {
     await vi.waitFor(() => expect(commands).toHaveLength(1));
     abortWorkloadSetup('preempted');
 
-    await expect(setup).rejects.toThrow('SSH command aborted');
+    await expect(setup).rejects.toThrow(/aborted/);
     expect(commands).toHaveLength(1);
   });
 

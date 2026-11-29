@@ -86,7 +86,9 @@ interface RetryRecoveryEvents {
     workloadId: string,
   ): Promise<{ diagnosis: string | null } | null>;
   countFailureDiagnosis(workloadId: string, diagnosis: string): Promise<number>;
-  countDisruptions(workloadId: string): Promise<number>;
+  countRecoveries(
+    workloadId: string,
+  ): Promise<{ disruptions: number; setup: number }>;
 }
 
 /** The durable retry and recovery transitions this workflow drives. */

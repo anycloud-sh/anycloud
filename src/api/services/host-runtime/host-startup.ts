@@ -126,8 +126,9 @@ export async function waitForDockerReady(
         props.sshPrivateKey!,
         vm.sshPort,
       );
+      const signal = currentSetupSignal();
       while (performance.now() < deadline) {
-        currentSetupSignal()?.throwIfAborted();
+        signal?.throwIfAborted();
         try {
           // This loop owns retries, so each probe gets one SSH attempt.
           if (await docker.ping(1)) return;
@@ -136,7 +137,7 @@ export async function waitForDockerReady(
         }
         const remainingMs = deadline - performance.now();
         if (remainingMs > 0) {
-          await sleep(Math.min(intervalMs, remainingMs));
+          await sleep(Math.min(intervalMs, remainingMs), signal);
         }
       }
       throw new Error(`Docker readiness timed out. Still pending: ${vm.ip}`);

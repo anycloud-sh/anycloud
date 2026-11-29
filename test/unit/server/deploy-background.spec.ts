@@ -7,9 +7,12 @@ import { DeployError } from '../../../src/shared/errors.js';
 import { CloudFailureDiagnosis } from '../../../src/shared/cloud.js';
 import { FailureDisposition } from '../../../src/api/services/provisioning-failure.js';
 import {
+  abortWorkloadSetup,
+  currentSetupSignal,
   drainWorkloadWork,
   hasWorkloadWork,
 } from '../../../src/api/services/workload-work-registry.js';
+import { pollUntilReady } from '../../../src/shared/utils.js';
 import { log } from '../../../src/api/services/logger.js';
 import { TimeoutError } from '../../../src/shared/utils.js';
 
@@ -65,6 +68,33 @@ describe('runStep', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("runs its step under the setup signal, so a recovery's abort ends it", async () => {
+    const stepPromise = runStep({
+      id: 'preempted-setup',
+      step: WorkloadState.Initializing,
+      // An SSH wait on a VM that no longer answers.
+      fn: () =>
+        pollUntilReady({
+          items: ['vm'],
+          getKey: String,
+          check: async () => false,
+          intervalMs: 10,
+          signal: currentSetupSignal(),
+        }),
+      timeoutMs: null,
+      onErrorState: WorkloadState.Retrying,
+    });
+    await vi.waitFor(() =>
+      expect(hasWorkloadWork('preempted-setup')).toBe(true),
+    );
+
+    abortWorkloadSetup('preempted-setup');
+
+    await expect(stepPromise).rejects.toThrow();
+    await drainWorkloadWork('preempted-setup');
+    expect(hasWorkloadWork('preempted-setup')).toBe(false);
   });
 
   it('should transition to error state when step throws', async () => {

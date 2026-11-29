@@ -183,9 +183,10 @@ already running.
 submission, and `--max-retries 0` allows none, for a program with side effects
 that must not repeat or a client that owns its retries. A disruption is a Job's
 VM that is reclaimed or lost once its container is starting or running. One
-reclaimed or lost earlier, during setup, is replaced without counting, and so is
-a GPU rerun above. The budgets above still apply, and a spent budget still
-ends `retries-exhausted`. Once the limit is reached, the Job ends `failed`, and
+reclaimed or lost earlier, during setup, is replaced without counting, up to
+five times; a sixth ends the Job `failed`. A GPU rerun above doesn't count
+either. The budgets above still apply, and a spent budget still ends
+`retries-exhausted`. Once the limit is reached, the Job ends `failed`, and
 both `endReason` and `lastAttemptEndReason` name what ended its last attempt:
 `reclaimed` when its capacity was taken back, or `lost` when its VM went away
 otherwise. A resubmit renews the limit.

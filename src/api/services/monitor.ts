@@ -62,7 +62,10 @@ import {
   PREEMPTIBLE_STATES,
   TERMINAL_STATES,
 } from '../../shared/workload.js';
-import { activeWorkloadWorkCount } from './workload-work-registry.js';
+import {
+  activeWorkloadWorkCount,
+  outsideSetup,
+} from './workload-work-registry.js';
 import {
   runUpdateNotificationOnce,
   UPDATE_NOTIFICATION_INTERVAL_MS,
@@ -173,7 +176,8 @@ export function createMonitor(
         return;
       }
       clearTimeout(timerId);
-      void run(generation);
+      // A step may kick; its setup signal must not reach later ticks.
+      outsideSetup(() => void run(generation));
     },
     lastCompletedAt: () => completedAt,
   };

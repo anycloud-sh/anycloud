@@ -607,7 +607,7 @@ export async function pollUntilReady<T>(
     }
 
     if (pending.size > 0) {
-      await sleep(intervalMs);
+      await sleep(intervalMs, signal);
     }
     attempt++;
   }

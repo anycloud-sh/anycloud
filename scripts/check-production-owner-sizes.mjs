@@ -30,7 +30,7 @@ export const ownerSizeCeilings = {
   'src/api/services/repositories/workload-outcomes.ts': 531, // +11: the seed self-delete's pending-cleanup listing (RFC 0049 C26). 503 + 10 (523 before an earlier change); +7: RFC 0049 C15's end reason on every terminal outcome
   'src/api/services/repositories/workload-creation.ts': 213, // 203 + 10
   'src/api/services/repositories/provisioning-attempts.ts': 427, // 411 + 10; +6 past it: records a failed launch's classification on its row
-  'src/api/services/repositories/workload-events.ts': 397, // 374 + 10; +11: counts a VM Job's Recovering transitions for --max-retries; +2: leaves out those entered from setup
+  'src/api/services/repositories/workload-events.ts': 403, // 374 + 10; +11: counts a VM Job's Recovering transitions for --max-retries; +8: counts those entered from setup apart
   'src/api/services/repositories/credential-secrets.ts': 540, // 477 + 10; +5 for the compare-and-swap that keeps concurrent `credentials edit` calls from losing a change; +10: refuses to move a credential's name to a second save of its material; +38: Secret revision reads and its Running referencing Workloads
   'src/api/services/repositories/workload-queries.ts': {
     ceiling: 1585, // +2: polls a Running Service that names Secrets. +2: a multi-type flag that lets a region-pinned VM Job fail over between its VM types. +2: the VM Job regions column. +4: the gp3 IOPS and throughput columns. +2: the launched VM type on each VM. +2: the host-docker column. +4: the no-checkpoint and nested-virtualization columns. +15: the seed self-delete's live VM-host Workload check (RFC 0049 C26). +2: RFC 0049 C3's max retries column. 1523 + 10 (1603 before an earlier change read launch history from vms alone); +4 past it: a region-health guard on unclassified launch failures; +13: RFC 0049 C15's end reason columns and the newest VM's preempt flag
@@ -39,7 +39,7 @@ export const ownerSizeCeilings = {
   },
   'src/api/services/repositories/workload-spend.ts': 699, // 686 + 13; SLOT's slot-time rows and session burn share the windowed VM spend SQL beside them
   'src/api/services/workload-workflows/retry-recovery.ts': {
-    ceiling: 812, // 787 + 10 (842 before an earlier change); +3: RFC 0049 C15's reclaimed last attempt; +9: on-demand Jobs share the stopped-VM restart, worded as a cloud stop; +3: aborts a setup whose VM was lost
+    ceiling: 814, // 787 + 10 (842 before an earlier change); +3: RFC 0049 C15's reclaimed last attempt; +9: on-demand Jobs share the stopped-VM restart, worded as a cloud stop; +5: aborts a setup whose VM was lost, and types its setup count
     whole:
       'retry and recovery: a stopped or unreachable host, the Recovering claim, in-place restart or replacement, and the retry budgets',
   },
@@ -49,7 +49,7 @@ export const ownerSizeCeilings = {
   'src/api/services/workload-workflows/completion.ts': 568, // 556 + 10 (561 after an earlier split); +2 past it: the outcome port, split from the lifecycle port
   'src/api/services/workload-workflows/completion-reconcile.ts': 184, // 158 + 10 (189 before an earlier change); +16: restarts an unreachable on-demand Job's cloud-stopped VM in place, and says why it uses the loose stopped read
   'src/api/services/workload-workflows/vm-host-startup.ts': 693, // 639 + 10; +7 past it: records launch failures on the attempt row before the Retrying transition (671 before an earlier change moved launch classification to launch-targets.ts); +7 more: checks the GPU after an in-place restart and claims the bad VM's removal before teardown; +2: passes a CPU VM Job's host preparation (job-host.ts) to provisioning; +1: sets a VM Job's network-peer refusal; +6: marks a recorded launch failover for its immediate retry; +6: writes Secret files for adopted containers; +8: initializes and pulls a Job host through containerd's parallel unpacks; +7: keeps a Job host's boot marks on the Running event
-  'src/api/services/host-runtime/host-startup.ts': 353, // 316 + 10 (319 after an earlier split); +21: resolves Secrets with revisions and writes adopted containers' files; +2: passes a Job host to initializeVM; +4: stops its readiness polls when the setup is aborted
+  'src/api/services/host-runtime/host-startup.ts': 354, // 316 + 10 (319 after an earlier split); +21: resolves Secrets with revisions and writes adopted containers' files; +2: passes a Job host to initializeVM; +5: stops its readiness polls and their waits when the setup is aborted
   // 624 + 10: an earlier transfer-credential Docker fallback and full-disk errors;
   // + 12: a per-pull Docker config, removed after every pull.
   'src/api/services/host-runtime/image-delivery.ts': 663, // 646 + 6: passes both pulls through pull-timing.ts and records its fields; +1: qualifies the transfer's image reference for ctr; +10: pulls with the host's --platform and fails a pull with no build for it as invalid, naming the workload's architecture
