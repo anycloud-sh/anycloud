@@ -27,7 +27,8 @@ not an image-building detail.
 | Output     | `/mnt/output`     | Jobs                        | Read-write | Upload about every 60 seconds and at exit                     |
 | Checkpoint | `/mnt/checkpoint` | Jobs and VM-backed Services | Read-write | Restore at startup; upload about every 60 seconds and at exit |
 
-Input buckets must already exist. Output buckets are created when necessary.
+Input buckets must already exist. Output buckets are created when necessary;
+on AWS and GCP, in the region where the Job's VM launches.
 Input and output must use different bucket names.
 An explicitly named checkpoint bucket must already exist. It is user-owned:
 Anycloud syncs its contents but never creates or deletes the bucket. A spot Job
