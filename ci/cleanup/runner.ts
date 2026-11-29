@@ -56,6 +56,11 @@ export interface RunCloudCleanupOptions {
    * leak. Those still print in the summary.
    */
   failOnErrors?: boolean;
+  /**
+   * The sweeps ran as dry runs (`--check`): report what they would reclaim and
+   * exit non-zero when they found anything, or could not look.
+   */
+  check?: boolean;
 }
 
 const minutes = (ms: number) => ms / 60_000;
@@ -97,6 +102,7 @@ export async function runCloudCleanup(
   const { cloud, units, cleanupUnit, accountWide } = opts;
   const unitLabel = opts.unitLabel ?? 'region';
   const timeoutMs = opts.timeoutMs ?? UNIT_CLEANUP_TIMEOUT_MS;
+  const verb = opts.check ? 'found' : 'removed';
 
   console.log(
     `Running ${cloud} cleanup across ${units.length} ${unitLabel}(s)...`,
@@ -109,7 +115,7 @@ export async function runCloudCleanup(
         try {
           const result = await cleanupUnit(unit);
           console.log(
-            `  ${unit}: removed ${result.vmIds.length} VMs, ${result.otherResources.length} other resources`,
+            `  ${unit}: ${verb} ${result.vmIds.length} VMs, ${result.otherResources.length} other resources`,
           );
           return { result, ranToCompletion: true };
         } catch (error) {
@@ -149,7 +155,7 @@ export async function runCloudCleanup(
           try {
             const result = await accountWide.run();
             console.log(
-              `  removed ${result.otherResources.length} ${accountWide.label}s account-wide`,
+              `  ${verb} ${result.otherResources.length} ${accountWide.label}s account-wide`,
             );
             return { result, ranToCompletion: true };
           } catch (error) {
@@ -206,7 +212,7 @@ export async function runCloudCleanup(
     .reduce((sum, o) => sum + o.result.errors.length, 0);
 
   console.log(
-    `\n${cloud} cleanup complete: removed ${totalVMs} VMs, ${totalOther} other resources across ${units.length} ${unitLabel}(s)`,
+    `\n${cloud} cleanup complete: ${verb} ${totalVMs} VMs, ${totalOther} other resources across ${units.length} ${unitLabel}(s)`,
   );
 
   if (allErrors.length > 0) {
@@ -218,6 +224,23 @@ export async function runCloudCleanup(
         `  - [${unit}] ${error.resourceType} ${error.resourceId}: ${error.error}`,
       );
     });
+  }
+
+  if (opts.check) {
+    const found = outcomes.flatMap((o) => [
+      ...o.result.vmIds.map((id) => `[${o.unit}] vm ${id}`),
+      ...o.result.otherResources.map(
+        ({ type, id }) => `[${o.unit}] ${type} ${id}`,
+      ),
+    ]);
+    const unchecked = outcomes.filter((o) => !o.ranToCompletion);
+    if (found.length > 0 || unchecked.length > 0) {
+      console.error(
+        `\n::error::${cloud}: ${found.length} test resource(s) the sweep should have reclaimed are still there, ${unchecked.length} ${unitLabel}(s) unchecked`,
+      );
+      found.forEach((line) => console.error(`  - ${line}`));
+      process.exit(1);
+    }
   }
 
   process.exit(opts.failOnErrors && survivors > 0 ? 1 : 0);

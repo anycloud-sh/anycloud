@@ -6,7 +6,8 @@
  * to clean up any orphaned resources from previous failed test runs.
  *
  * Usage: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/aws.ts
- *        (add --multivpc-vpcs to run only the multi-VPC test VPC pass)
+ *        (add --multivpc-vpcs to run only the multi-VPC test VPC pass, or
+ *        --check to only report, and fail on, what the sweep would reclaim)
  */
 
 import {
@@ -18,7 +19,7 @@ import {
 import { completeCloudConfig } from '../../src/shared/cloud-config.js';
 import { AWS } from '../../src/api/services/gateways/aws';
 import { CloudConfig, CloudType } from '../../src/shared/cloud.js';
-import { CI_RESOURCE_SWEEP_POLICY } from './policy';
+import { CI_RESOURCE_SWEEP_CHECK, CI_RESOURCE_SWEEP_POLICY } from './policy';
 import { runCloudCleanup } from './runner';
 
 async function main() {
@@ -47,18 +48,20 @@ async function main() {
 
   // Reclaim throwaway VPCs that aws-multivpc.spec.ts leaked. DeleteVpc refuses
   // a non-empty VPC; any EC2 error is logged and the cleanup continues.
-  const { Vpcs = [] } = await ec2
-    .send(
-      new DescribeVpcsCommand({
-        Filters: [
-          { Name: 'tag:anycloud_test_throwaway', Values: ['multivpc'] },
-        ],
-      }),
-    )
-    .catch((e) => {
-      console.warn(`Could not list multi-VPC test VPCs: ${e}`);
-      return { Vpcs: [] };
-    });
+  const { Vpcs = [] } = CI_RESOURCE_SWEEP_CHECK
+    ? { Vpcs: [] }
+    : await ec2
+        .send(
+          new DescribeVpcsCommand({
+            Filters: [
+              { Name: 'tag:anycloud_test_throwaway', Values: ['multivpc'] },
+            ],
+          }),
+        )
+        .catch((e) => {
+          console.warn(`Could not list multi-VPC test VPCs: ${e}`);
+          return { Vpcs: [] };
+        });
   for (const { VpcId, Tags } of Vpcs) {
     const createdAt = Tags?.find((t) => t.Key === 'anycloud_test_created_at');
     // Untagged ones predate the created-at tag.
@@ -86,6 +89,7 @@ async function main() {
       const aws = new AWS(completeCloudConfig(mkConfig(region)));
       const result = await aws.sweeper().sweepResources({
         policy: CI_RESOURCE_SWEEP_POLICY,
+        dryRun: CI_RESOURCE_SWEEP_CHECK,
       });
       return result;
     },
@@ -98,8 +102,10 @@ async function main() {
         new AWS(completeCloudConfig(mkConfig('us-east-1'))).sweeper()
           .sweepStorage!({
           policy: CI_RESOURCE_SWEEP_POLICY,
+          dryRun: CI_RESOURCE_SWEEP_CHECK,
         }),
     },
+    check: CI_RESOURCE_SWEEP_CHECK,
   });
 }
 

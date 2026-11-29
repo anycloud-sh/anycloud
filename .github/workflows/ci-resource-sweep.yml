@@ -1,0 +1,84 @@
+name: CI Resource Sweep
+
+# A test whose runner is lost or whose run is cancelled never tears down, and a
+# run's own post-cleanup reclaims only test resources older than the sweep age
+# (ci/cleanup/policy.ts). This sweeps every cloud each hour so such a leak lives
+# at most one sweep past that age, then fails, and tells Slack, when a test
+# resource older than it is still there.
+
+on:
+  schedule:
+    - cron: '40 * * * *' # Every hour
+  workflow_dispatch:
+
+concurrency:
+  group: ci-resource-sweep
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-4vcpu' }}
+    environment: cloud-e2e
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        cloud: [aws, azure, gcp, lambda]
+
+    env:
+      AWS_ACCESS_KEY_ID: ${{ matrix.cloud == 'aws' && secrets.AWS_ACCESS_KEY_ID || '' }}
+      AWS_SECRET_ACCESS_KEY: ${{ matrix.cloud == 'aws' && secrets.AWS_SECRET_ACCESS_KEY || '' }}
+      AZURE_SUBSCRIPTION_ID: ${{ matrix.cloud == 'azure' && secrets.AZURE_SUBSCRIPTION_ID || '' }}
+      AZURE_TENANT_ID: ${{ matrix.cloud == 'azure' && (secrets.AZURE_DIRECTORY_ID || secrets.AZURE_TENANT_ID) || '' }}
+      AZURE_CLIENT_ID: ${{ matrix.cloud == 'azure' && (secrets.AZURE_APPLICATION_ID || secrets.AZURE_CLIENT_ID) || '' }}
+      AZURE_CLIENT_SECRET: ${{ matrix.cloud == 'azure' && (secrets.AZURE_SECRET || secrets.AZURE_CLIENT_SECRET) || '' }}
+      GCP_PROJECT_ID: ${{ matrix.cloud == 'gcp' && secrets.GCP_PROJECT_ID || '' }}
+      GCP_PRIVATE_KEY: ${{ matrix.cloud == 'gcp' && secrets.GCP_PRIVATE_KEY || '' }}
+      GCP_CLIENT_EMAIL: ${{ matrix.cloud == 'gcp' && secrets.GCP_CLIENT_EMAIL || '' }}
+      LAMBDA_API_KEY: ${{ matrix.cloud == 'lambda' && secrets.LAMBDA_API_KEY || '' }}
+
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install runner tools
+        run: bash ci/install-runner-tools.sh
+
+      - name: Mask the AWS account ID
+        if: matrix.cloud == 'aws'
+        run: bash ci/aws-account-redaction.sh mask
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: ${{ vars.CI_BACKEND == 'hosted' && 'yarn' || '' }}
+
+      - name: Install dependencies
+        run: bash scripts/ci-install-dependencies.sh
+
+      - name: Bind CI's GCP account to its roles
+        if: matrix.cloud == 'gcp'
+        run: npx tsx ci/gcp-roles.ts
+
+      - name: Build
+        run: yarn build
+
+      - name: Sweep test resources
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx "ci/cleanup/${{ matrix.cloud }}.ts"
+
+      - name: Fail on test resources older than the sweep age
+        if: always()
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx "ci/cleanup/${{ matrix.cloud }}.ts" --check
+
+  notify-slack:
+    needs: sweep
+    if: ${{ !cancelled() && needs.sweep.result == 'failure' }}
+    permissions: {}
+    uses: ./.github/workflows/notify-slack.yml
+    with:
+      message: >-
+        CI Resource Sweep found test resources older than the sweep age: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    secrets:
+      SLACK_CI_WEBHOOK_URL: ${{ secrets.SLACK_CI_WEBHOOK_URL }}

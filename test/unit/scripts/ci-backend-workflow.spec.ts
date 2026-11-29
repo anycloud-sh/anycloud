@@ -33,6 +33,10 @@ const HOSTED_FALLBACKS: Record<string, Record<string, string>> = {
     refresh: "'ubuntu-latest'",
     'notify-slack': 'reusable:notify-slack.yml',
   },
+  'ci-resource-sweep.yml': {
+    sweep: "'ubuntu-latest'",
+    'notify-slack': 'reusable:notify-slack.yml',
+  },
   'cloudflare-ips.yml': { check: "'ubuntu-latest'" },
   'dns-worker.yml': {
     verify: "'ubuntu-24.04'",

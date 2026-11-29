@@ -4,10 +4,14 @@ import {
   isOlderThan,
   installationSweepPolicy,
   isResourceSweepCandidate,
+  sweepOwner,
   type ResourceSweepPolicy,
   type ResourceSweepResult,
 } from '../../../../src/api/services/gateways/resource-sweeper';
 import { hostedApiIdentity } from '../../../../src/shared/hosted-api-identity.js';
+import { TEST_API_IDENTITY_PREFIX } from '../../../../src/api/services/api-identity.js';
+import { localOwnerId } from '../../../../src/api/services/api-authentication.js';
+import { sanitizeGCPLabel } from '../../../../src/api/services/gateways/gcp.js';
 import { CloudType } from '../../../../src/shared/cloud.js';
 import {
   TEST_USER_ID,
@@ -92,6 +96,32 @@ describe('isResourceSweepCandidate', () => {
         ),
       ).toBe(false);
     }
+  });
+
+  // The e2e harness runs a local API, which stamps its own owner. Such Job VMs
+  // fell outside the policy and outlived every sweep (anycloud#68).
+  it("reclaims an old or end-marked resource a test API stamped, but not a real local API's", () => {
+    const stamped = (apiIdentity: string) =>
+      sweepOwner({
+        anycloud_deployment: 'e2e-job',
+        anycloud_user: sanitizeGCPLabel(localOwnerId(apiIdentity)),
+        anycloud_owner_api: apiIdentity,
+      });
+    const testApi = stamped(`${TEST_API_IDENTITY_PREFIX}0123456789abcdef`);
+    const realApi = stamped('0123456789abcdef0123456789abcdef');
+    const old = Date.now() - CI_RESOURCE_SWEEP_MIN_AGE_MS - 1_000;
+    const recent = Date.now();
+    const sweeps = (candidate: object) =>
+      isResourceSweepCandidate(candidate, CI_RESOURCE_SWEEP_POLICY);
+
+    expect(sweeps({ ...testApi, createdAt: old })).toBe(true);
+    expect(
+      sweeps({ ...testApi, createdAt: recent, endedAt: String(recent) }),
+    ).toBe(true);
+    expect(sweeps({ ...testApi, createdAt: recent })).toBe(false);
+    expect(
+      sweeps({ ...realApi, createdAt: old, endedAt: String(recent) }),
+    ).toBe(false);
   });
 
   it('never treats a resource another installation stamped as unowned', () => {

@@ -6,14 +6,15 @@
  * to clean up any orphaned resources from previous failed test runs.
  *
  * Usage: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/gcp.ts
+ *        (add --check to only report, and fail on, what the sweep would reclaim)
  */
 
-import { InstancesClient } from '@google-cloud/compute';
+import { DisksClient, InstancesClient } from '@google-cloud/compute';
 import { completeCloudConfig } from '../../src/shared/cloud-config.js';
 import { GCP } from '../../src/api/services/gateways/gcp';
 import { CloudConfig, CloudType } from '../../src/shared/cloud.js';
 import { sweepOnboardingSmokeBuckets } from './gcp-onboarding-buckets';
-import { CI_RESOURCE_SWEEP_POLICY } from './policy';
+import { CI_RESOURCE_SWEEP_CHECK, CI_RESOURCE_SWEEP_POLICY } from './policy';
 import { runCloudCleanup } from './runner';
 
 async function main() {
@@ -56,30 +57,41 @@ async function main() {
     clientEmail: process.env.GCP_CLIENT_EMAIL!,
   };
 
-  // Discover all zones with anycloud instances using aggregatedList (one API call)
+  // Discover the zones holding anycloud VMs or disks (one aggregatedList each):
+  // a Job VM is labelled with its workload, a pool VM with its scope, and a
+  // disk can outlive its VM.
   console.log('Discovering zones with anycloud resources...');
-  const instancesClient = new InstancesClient({
+  const clientOptions = {
     projectId: credentials.projectId,
     credentials: {
       private_key: credentials.privateKey,
       client_email: credentials.clientEmail,
     },
-  });
-
+  };
   const zones = new Set<string>();
-  for await (const [
-    _zonePath,
-    instanceList,
-  ] of instancesClient.aggregatedListAsync({
-    project: credentials.projectId,
-  })) {
-    if (!instanceList.instances) continue;
-    for (const instance of instanceList.instances) {
-      if (instance.labels?.anycloud_deployment && instance.zone) {
-        const zone = instance.zone.split('/').pop()!;
-        zones.add(zone);
+  const addZones = (
+    scoped: Record<string, any> | null | undefined,
+    key: 'instances' | 'disks',
+  ) => {
+    for (const resource of scoped?.[key] ?? []) {
+      const labels = resource.labels ?? {};
+      if (
+        (labels.anycloud_deployment || labels.anycloud_resource) &&
+        resource.zone
+      ) {
+        zones.add(resource.zone.split('/').pop()!);
       }
     }
+  };
+  for await (const [, scoped] of new InstancesClient(
+    clientOptions,
+  ).aggregatedListAsync({ project: credentials.projectId })) {
+    addZones(scoped, 'instances');
+  }
+  for await (const [, scoped] of new DisksClient(
+    clientOptions,
+  ).aggregatedListAsync({ project: credentials.projectId })) {
+    addZones(scoped, 'disks');
   }
 
   if (zones.size === 0) {
@@ -113,16 +125,20 @@ async function main() {
         availabilityZone: zoneSuffix,
         vmType: 'e2-micro',
       };
-      return new GCP(completeCloudConfig(testConfig))
-        .sweeper()
-        .sweepResources({ policy: CI_RESOURCE_SWEEP_POLICY });
+      return new GCP(completeCloudConfig(testConfig)).sweeper().sweepResources({
+        policy: CI_RESOURCE_SWEEP_POLICY,
+        dryRun: CI_RESOURCE_SWEEP_CHECK,
+      });
     },
     // Onboarding smoke buckets a failed key import left behind; buckets are
     // project-global, so once per run.
-    accountWide: {
-      label: 'bucket',
-      run: () => sweepOnboardingSmokeBuckets(credentials),
-    },
+    ...(!CI_RESOURCE_SWEEP_CHECK && {
+      accountWide: {
+        label: 'bucket',
+        run: () => sweepOnboardingSmokeBuckets(credentials),
+      },
+    }),
+    check: CI_RESOURCE_SWEEP_CHECK,
   });
 }
 

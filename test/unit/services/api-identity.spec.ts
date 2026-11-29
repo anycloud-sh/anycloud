@@ -7,9 +7,11 @@ import { hostedApiIdentity } from '../../../src/shared/hosted-api-identity.js';
 
 import {
   bindDatabaseApiIdentity,
+  getApiIdentity,
   parseApiIdentityStamp,
   resetApiIdentityForTest,
   resolveApiIdentity,
+  TEST_API_IDENTITY_PREFIX,
 } from '../../../src/api/services/api-identity.js';
 import { ApiOwnershipStore } from '../../../src/api/services/api-ownership-store.js';
 import { createDatabase } from '../../../src/api/services/repositories/db.js';
@@ -99,6 +101,21 @@ describe('API identity', () => {
       newlyBound: true,
     });
     expect(await stampValue(db)).toMatch(/^v1:[0-9a-f]{32}$/);
+  });
+
+  // CI's sweep reclaims what a test API left by this prefix, and nothing else.
+  it('mints a test API identity CI can tell from a real one', async () => {
+    await bindDatabaseApiIdentity(await openDb('local-test.db'));
+    const testIdentity = getApiIdentity();
+    expect(testIdentity).toMatch(/^[0-9a-f]{32}$/);
+    expect(testIdentity.startsWith(TEST_API_IDENTITY_PREFIX)).toBe(true);
+
+    const real = await reopen('local-real.db');
+    vi.stubEnv('IS_TEST', 'false');
+    await bindDatabaseApiIdentity(real);
+    const realIdentity = getApiIdentity();
+    vi.stubEnv('IS_TEST', 'true');
+    expect(realIdentity.startsWith(TEST_API_IDENTITY_PREFIX)).toBe(false);
   });
 
   it('reuses the identity a local database already carries', async () => {

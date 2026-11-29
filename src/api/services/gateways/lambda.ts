@@ -1418,6 +1418,8 @@ export class Lambda {
         !isResourceSweepCandidate(
           {
             userId: parsed.userId,
+            ownerApi: inst.tags?.find((tag) => tag.key === LAMBDA_TAG_OWNER_API)
+              ?.value,
             createdAt: parsed.createdAt * 1000,
           },
           options.policy,
