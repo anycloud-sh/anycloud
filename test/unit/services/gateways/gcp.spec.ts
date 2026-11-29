@@ -3251,7 +3251,7 @@ describe('GCP.upsertBucket', () => {
     });
   });
 
-  it('throws on a 409 whose name is taken by another project (not our race)', async () => {
+  it('ends the Job on a 409 whose name another project holds (not our race)', async () => {
     const gcp = new GCP(completeCloudConfig(mockConfig));
     const createBucket = vi.fn().mockRejectedValue({
       code: 409,
@@ -3266,7 +3266,7 @@ describe('GCP.upsertBucket', () => {
 
     await expect(
       gcp.storage().upsertBucket('taken-globally', '0.3.2', 'test-deploy', ''),
-    ).rejects.toMatchObject({ code: 409 });
+    ).rejects.toBeInstanceOf(BucketNameTakenError);
   });
 });
 

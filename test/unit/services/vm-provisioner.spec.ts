@@ -16,9 +16,11 @@ import {
 } from '../../../src/api/services/network';
 import { VMCreationError } from '../../../src/api/services/codes';
 import {
+  BucketNameTakenError,
   ResourceOwnershipError,
   ResourceStateIndeterminateError,
 } from '../../../src/shared/errors';
+import { isUserError } from '../../../src/shared/error-formatter';
 import { StateConflictError } from '../../../src/api/services/task';
 import {
   getWorkloadLifecycle as lifecycle,
@@ -304,6 +306,26 @@ describe('vm-provisioner', () => {
         'testuser',
       );
       expect(new Set(outputRegions)).toEqual(new Set(['europe-west10']));
+    });
+
+    it('ends the Job, not retries it, when another owner holds the output bucket name', async () => {
+      const cloud = makeMockCloud({
+        upsertBucket: vi
+          .fn()
+          .mockRejectedValue(new BucketNameTakenError('output-bucket', null)),
+      });
+
+      const error = await provisionWithStorage(cloud, {
+        ...baseParams,
+        cloudConfig: {
+          ...baseParams.cloudConfig,
+          outputBucket: 'output-bucket',
+        },
+      }).catch((e: unknown) => e);
+
+      // runStep sends a user error to Invalid instead of Retrying.
+      expect(isUserError(error)).toBe(true);
+      expect(cloud.newVM).toHaveBeenCalledOnce();
     });
 
     it('should NOT create checkpoint bucket for non-spot instances', async () => {
