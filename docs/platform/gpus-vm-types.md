@@ -139,11 +139,11 @@ regions. Pin it only for data residency, quota testing, debugging, or another
 explicit constraint. Pinning prevents regional failover.
 
 A spot Job on AWS or Azure tries an option's regions in order of the cloud's
-spot placement score, best first, then by price, so it usually lands on the
-first try; on AWS, a [VM Job's network](/platform/jobs#vm-job-network) also
-orders its zones. Spot regions used to be tried cheapest first, so a spot VM
-can now land in a slightly pricier region that has capacity. Without
-`ec2:GetSpotPlacementScores` on AWS, or
+spot placement score, best first, then by price; on AWS, a
+[VM Job's network](/platform/jobs#vm-job-network) also orders its zones, and
+an AWS spot Job usually lands on the first try. Spot regions used to be tried
+cheapest first, so a spot VM can now land in a slightly pricier region that
+has capacity. Without `ec2:GetSpotPlacementScores` on AWS, or
 `Microsoft.Compute/locations/placementScores/generate/action` on Azure, it
 keeps the cheapest-first order.
 
