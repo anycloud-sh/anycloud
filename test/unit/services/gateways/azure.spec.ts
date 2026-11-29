@@ -985,6 +985,81 @@ describe('Azure network security groups', () => {
     );
   });
 
+  /** A Job's gateway over the given Azure clients, as the API builds one per Job. */
+  function jobGateway(network: object, resources: object) {
+    const azure = new Azure(completeCloudConfig(mockConfig));
+    azure.networkClient = fakeSdkClient(network as any);
+    (azure as any).resourcesClient = fakeSdkClient(resources as any);
+    azure.computeClient = untouchable('compute') as any;
+    azure.storageClient = untouchable('storage');
+    return azure.compute();
+  }
+
+  function vnetClient(beginCreateOrUpdate = vi.fn()) {
+    beginCreateOrUpdate.mockResolvedValue({
+      pollUntilDone: vi.fn().mockResolvedValue({ id: '/test/vnet' }),
+    });
+    return {
+      get: vi.fn().mockRejectedValue({ statusCode: 404 }),
+      beginCreateOrUpdate,
+    };
+  }
+
+  it("reads the region's group, providers and shared NSG once for all Jobs", async () => {
+    const shared = { id: '/test/shared-nsg' };
+    const network = {
+      networkSecurityGroups: { get: vi.fn().mockResolvedValue(shared) },
+      virtualNetworks: vnetClient(),
+      subnets: { get: vi.fn().mockResolvedValue({}) },
+    };
+    const resources = {
+      resourceGroups: { get: vi.fn().mockResolvedValue({}) },
+      providers: {
+        get: vi.fn().mockResolvedValue({ registrationState: 'Registered' }),
+      },
+    };
+
+    for (const job of ['job-1', 'job-2'])
+      await jobGateway(network, resources).prepareNetwork!(
+        buildJobIngressSpec(),
+        job,
+        '0.0.0-test',
+        'test-user',
+      );
+
+    expect(resources.resourceGroups.get).toHaveBeenCalledTimes(1);
+    expect(resources.providers.get).toHaveBeenCalledTimes(2);
+    expect(network.networkSecurityGroups.get).toHaveBeenCalledTimes(1);
+    // Each Job still gets its own VNet.
+    expect(network.virtualNetworks.beginCreateOrUpdate).toHaveBeenCalledTimes(
+      2,
+    );
+  });
+
+  it("creates a Job's VNet while its NSG is still being read", async () => {
+    let nsgRead!: (nsg: object) => void;
+    const beginCreateOrUpdate = vi.fn();
+    const prepared = jobGateway(
+      {
+        networkSecurityGroups: {
+          get: vi.fn(() => new Promise((resolve) => (nsgRead = resolve))),
+        },
+        virtualNetworks: vnetClient(beginCreateOrUpdate),
+        subnets: { get: vi.fn().mockResolvedValue({}) },
+      },
+      {
+        resourceGroups: { get: vi.fn().mockResolvedValue({}) },
+        providers: {
+          get: vi.fn().mockResolvedValue({ registrationState: 'Registered' }),
+        },
+      },
+    ).prepareNetwork!(buildJobIngressSpec(), 'job-1', '0.0.0-test', 'u');
+
+    await vi.waitFor(() => expect(beginCreateOrUpdate).toHaveBeenCalled());
+    nsgRead({ id: '/test/shared-nsg' });
+    await prepared;
+  });
+
   it('creates NSG rules for server SSH and Cloudflare HTTP ingress', async () => {
     const azure = new Azure(completeCloudConfig(mockConfig));
     const pollUntilDone = vi.fn().mockResolvedValue({ id: '/test/nsg' });
