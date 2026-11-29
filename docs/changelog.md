@@ -5,6 +5,24 @@ description: 'Release notes for anycloud: deployments, credential-scoped command
 
 # Changelog
 
+## 0.1.86
+
+### A Job's output bucket follows its VM's region
+
+On AWS and GCP, a Job whose launch falls back to another region now creates its output bucket where the VM runs, not in the first region tried, so output no longer uploads across regions.
+
+### `api create` no longer stalls installing the control plane's Traefik
+
+New control planes run K3s v1.35.10, whose datastore no longer drops the API's ingress chart, which failed `api create` with `API_NOT_READY` after 25 minutes. Existing control planes keep K3s v1.35.5. A stalled install logs its cause to the serial console.
+
+### Azure Jobs launch about 20 seconds sooner
+
+An Azure Job now requests its VM about 10 seconds after it starts provisioning, down from about 30. The API checks Azure's network setup each second instead of waiting out Azure's suggested intervals, and reuses each region's setup across Jobs.
+
+### AWS spot Jobs launch where capacity is, and repeated `--vm-type` is tried type by type
+
+AWS spot regions, once tried cheapest first, are now ordered by EC2's spot placement score, then price, so a VM may land somewhere slightly pricier. Existing role connections get the permission from `anycloud credentials new --role --apply`. Repeated `--vm-type` tries each type everywhere first.
+
 ## 0.1.85
 
 ### Jobs and VMs run on Azure Arm
