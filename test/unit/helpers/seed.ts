@@ -20,7 +20,7 @@ import { createWorkload } from '../../../src/api/services/repositories/workload-
  */
 async function seedJobs(
   n: number,
-  opts: { spot: boolean; idPrefix: string },
+  opts: { spot: boolean; idPrefix: string; state?: WorkloadState },
 ): Promise<string[]> {
   const credentialId = await upsertCredential(
     getDB(),
@@ -48,7 +48,7 @@ async function seedJobs(
       ip: `10.0.${(i >> 8) & 255}.${i & 255}`,
       cloudId: `vm-${i}`,
     });
-    await walkToState(id, WorkloadState.Running);
+    await walkToState(id, opts.state ?? WorkloadState.Running);
     ids.push(id);
   }
   return ids;
@@ -57,8 +57,11 @@ async function seedJobs(
 /**
  * Seed `n` Running spot workloads for reconciler poll discovery.
  */
-export async function seedSpotWorkloads(n: number): Promise<string[]> {
-  return seedJobs(n, { spot: true, idPrefix: 'preempt-scale' });
+export async function seedSpotWorkloads(
+  n: number,
+  state?: WorkloadState,
+): Promise<string[]> {
+  return seedJobs(n, { spot: true, idPrefix: 'preempt-scale', state });
 }
 
 /**

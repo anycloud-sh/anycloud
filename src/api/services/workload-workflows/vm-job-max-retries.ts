@@ -5,9 +5,7 @@ import { WorkloadState, type EndReason } from '../../../shared/workload.js';
 /** The reads and the outcome write the VM Job's own retry cap needs. */
 interface VmJobMaxRetriesPersistence {
   store: { lastVmPreempted(workloadId: string): Promise<boolean> };
-  events: {
-    countStateEvents(workloadId: string, state: WorkloadState): Promise<number>;
-  };
+  events: { countDisruptions(workloadId: string): Promise<number> };
   outcomes: {
     publishTerminalOutcome(
       workloadId: string,
@@ -28,14 +26,14 @@ export async function pastMaxRetries(
   { id, maxRetries }: Pick<StoredWorkload, 'id' | 'maxRetries'>,
 ): Promise<boolean> {
   return (
-    maxRetries !== null &&
-    (await events.countStateEvents(id, WorkloadState.Recovering)) > maxRetries
+    maxRetries !== null && (await events.countDisruptions(id)) > maxRetries
   );
 }
 
 /**
  * A VM Job's own `--max-retries` (RFC 0049 C3) caps its disruptions: each
- * reclaimed or lost host is one Recovering transition. Past the cap it ends
+ * reclaimed or lost host after its container started is one Recovering
+ * transition. Past the cap it ends
  * the Job with what ended the attempt, so 0 ends a Spot Job as `reclaimed`.
  * Null while within the cap or with no cap; the system's budgets then apply.
  */

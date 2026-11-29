@@ -5,7 +5,7 @@ import { WorkloadState } from '../../../../src/shared/workload.js';
 function persistence(recoveries: number, preempted: boolean) {
   return {
     store: { lastVmPreempted: vi.fn(async () => preempted) },
-    events: { countStateEvents: vi.fn(async () => recoveries) },
+    events: { countDisruptions: vi.fn(async () => recoveries) },
     outcomes: { publishTerminalOutcome: vi.fn(async () => true) },
   };
 }
@@ -20,10 +20,7 @@ describe('endAtMaxRetries', () => {
         WorkloadState.Recovering,
       ),
     ).resolves.toEqual({ disposition: 'completed' });
-    expect(deps.events.countStateEvents).toHaveBeenCalledWith(
-      'job-a',
-      WorkloadState.Recovering,
-    );
+    expect(deps.events.countDisruptions).toHaveBeenCalledWith('job-a');
     expect(deps.outcomes.publishTerminalOutcome).toHaveBeenCalledWith(
       'job-a',
       WorkloadState.Failed,

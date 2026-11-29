@@ -20,7 +20,10 @@ import { CloudFailureDiagnosis } from '../../shared/cloud.js';
 import { PartialVMCreationError, VMCreationError } from './codes.js';
 import { ResourceStateIndeterminateError } from '../../shared/errors.js';
 import { log } from './logger.js';
-import { trackWorkloadWork } from './workload-work-registry.js';
+import {
+  runAbortableSetup,
+  trackWorkloadWork,
+} from './workload-work-registry.js';
 import {
   errorForDiagnosticMetadata,
   MAX_PERSISTED_ERROR_MESSAGE_CHARS,
@@ -200,7 +203,7 @@ export async function runStep<T>(opts: RunStepOptions<T>): Promise<T> {
   try {
     // Invoke the step exactly once and register the raw promise before giving
     // the foreground wait a deadline. withTimeout cannot cancel this work.
-    rawOperation = fn(eventId);
+    rawOperation = runAbortableSetup(id, () => fn(eventId));
     trackWorkloadWork(id, rawOperation);
     void rawOperation.then(
       () => {

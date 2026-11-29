@@ -56,6 +56,7 @@ import {
   type WorkloadTypeValue,
 } from '../../../shared/workload.js';
 import {
+  abortWorkloadSetup,
   hasWorkloadWork,
   trackWorkloadWork,
 } from '../workload-work-registry.js';
@@ -85,7 +86,7 @@ interface RetryRecoveryEvents {
     workloadId: string,
   ): Promise<{ diagnosis: string | null } | null>;
   countFailureDiagnosis(workloadId: string, diagnosis: string): Promise<number>;
-  countStateEvents(workloadId: string, state: WorkloadState): Promise<number>;
+  countDisruptions(workloadId: string): Promise<number>;
 }
 
 /** The durable retry and recovery transitions this workflow drives. */
@@ -208,6 +209,9 @@ async function teardownForRecovery(
   workloadId: string,
   currentState: WorkloadState,
 ): Promise<void> {
+  // Stop a setup still talking to the gone VM: its in-flight work would hold
+  // the replacement until its SSH timed out.
+  if (currentState !== WorkloadState.Running) abortWorkloadSetup(workloadId);
   try {
     const teardown = teardownVMs(cloudConfig, workloadId);
     trackWorkloadWork(workloadId, teardown);

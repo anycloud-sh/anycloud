@@ -34,6 +34,7 @@ import {
 } from '../../config.js';
 import { pollUntilReady, sleep } from '../../../shared/utils.js';
 import { initializeVM } from '../vm-initializer.js';
+import { currentSetupSignal } from '../workload-work-registry.js';
 import type { RuntimeSecret } from '../runtime-secrets.js';
 
 /** The named-secret read a container start performs. */
@@ -103,6 +104,7 @@ export async function waitForSshReady(
     },
     intervalMs: SSH_POLL_INTERVAL_MS,
     maxAttempts: Math.ceil(SSH_READY_TIMEOUT_MS / SSH_POLL_INTERVAL_MS), // 10 min bound
+    signal: currentSetupSignal(),
   });
 }
 
@@ -125,6 +127,7 @@ export async function waitForDockerReady(
         vm.sshPort,
       );
       while (performance.now() < deadline) {
+        currentSetupSignal()?.throwIfAborted();
         try {
           // This loop owns retries, so each probe gets one SSH attempt.
           if (await docker.ping(1)) return;
@@ -345,5 +348,6 @@ export async function waitForContainerHealth(
       return hasSatisfiedServiceStartupDwell(status);
     },
     intervalMs: 5_000, // Poll every 5 seconds (containers start quickly)
+    signal: currentSetupSignal(),
   });
 }

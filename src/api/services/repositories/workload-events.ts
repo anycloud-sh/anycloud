@@ -382,13 +382,26 @@ export class WorkloadEventStore {
     return rows[0]?.n ?? 0;
   }
 
-  /** Transitions into `state` since the latest resubmission: a VM Job's Recovering events are its disruptions. */
-  async countStateEvents(id: string, state: WorkloadState): Promise<number> {
+  /**
+   * A VM Job's disruptions since the latest resubmission: its Recovering events
+   * that interrupted its program. One entered from setup, before the container
+   * started, repeats nothing, so it isn't one.
+   */
+  async countDisruptions(id: string): Promise<number> {
     const rows = await this.db.query<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM workload_events WHERE workload_id = ? AND state = ?
-         AND id > COALESCE((SELECT MAX(id) FROM workload_events WHERE workload_id = ?
-           AND json_valid(metadata) AND json_extract(metadata, '$.reason') = 'resubmitted'), 0)`,
-      [id, state, id],
+      `SELECT COUNT(*) AS n FROM workload_events e WHERE e.workload_id = ? AND e.state = ?
+         AND e.id > COALESCE((SELECT MAX(id) FROM workload_events WHERE workload_id = ?
+           AND json_valid(metadata) AND json_extract(metadata, '$.reason') = 'resubmitted'), 0)
+         AND (SELECT p.state FROM workload_events p WHERE p.workload_id = e.workload_id
+           AND p.id < e.id ORDER BY p.id DESC LIMIT 1) NOT IN (?, ?, ?)`,
+      [
+        id,
+        WorkloadState.Recovering,
+        id,
+        WorkloadState.Initializing,
+        WorkloadState.Downloading,
+        WorkloadState.Syncing,
+      ],
     );
     return rows[0]?.n ?? 0;
   }
