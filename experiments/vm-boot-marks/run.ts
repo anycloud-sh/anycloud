@@ -84,6 +84,7 @@ type Target =
   | 'ap30'
   | 'cobalt'
   | 'cp30'
+  | 'cpc'
   | 'cpd'
   | 'ads';
 type Provider = 'aws' | 'gcp' | 'azure';
@@ -91,7 +92,7 @@ type Provider = 'aws' | 'gcp' | 'azure';
  * backmesh's 4-vCPU runners (src/runners/classes.ts, runner-jobs.ts): spot on
  * AWS and GCP, as its default class. Azure runs on demand, on the types our
  * subscription has quota for: 10 vCPUs of `DSv5` in centralus, 32 of `DPSv6`
- * in eastus2 and 10 of `Dpdsv6` there; `Dadsv5` waits for quota.
+ * in eastus2 and centralus and 10 of `Dpdsv6` there; `Dadsv5` waits for quota.
  */
 const TARGETS: Record<
   Target,
@@ -182,15 +183,24 @@ const TARGETS: Record<
     diskSizeGb: 1024,
     env: azureEnv,
   },
-  // The same types with a local temp disk, which takes the image stores:
-  // `cobalt`'s with NVMe, `azure`'s with SCSI (AMD, where `D4s_v5` is Intel).
-  cpd: {
+  // Cobalt without and with a local NVMe temp disk, in centralus: Azure had
+  // no `D4pds_v6` capacity in eastus2 in run 46281482581.
+  cpc: {
     provider: 'azure',
-    vmTypes: ['Standard_D4pds_v6'],
-    regions: 'eastus2',
+    vmTypes: ['Standard_D4ps_v6'],
+    regions: 'centralus',
     options: [],
     env: azureEnv,
   },
+  cpd: {
+    provider: 'azure',
+    vmTypes: ['Standard_D4pds_v6'],
+    regions: 'centralus',
+    options: [],
+    env: azureEnv,
+  },
+  // `azure`'s with a local SCSI temp disk (AMD, where `D4s_v5` is Intel).
+
   ads: {
     provider: 'azure',
     vmTypes: ['Standard_D4ads_v5'],
