@@ -96,7 +96,7 @@ us-east-2 zones on every Job of the first run, so its spot Jobs landed on
 `m8i.xlarge`. Every Job gave marks and completed, and cleanup left 0 VMs.
 GCP's landed on `c4d-standard-4` in us-central1.
 
-Median (range) of ten Jobs, in seconds:
+Median (range) of ten Jobs, in seconds. AWS spot ran in us-east-2 (EC2 refused `m8a` there, so it landed on `m8i`); AWS `m8a` is on demand in us-east-1, from a separate, later run:
 
 | Piece                         | AWS spot `m8i`   | AWS `m8a`        | GCP spot `c4d`   | Azure `D4s_v5`      | Azure `D4ps_v6`   |
 | ----------------------------- | ---------------- | ---------------- | ---------------- | ------------------- | ----------------- |
@@ -112,13 +112,13 @@ Median (range) of ten Jobs, in seconds:
 
 The critical path is the same on every Job of every cloud: launch, kernel to
 user data, Docker's archive, containerd's start (the pull starts then, at
-8–15 s), the pull, then `docker run`. Docker's own start, sshd and the API's
-SSH steps (done at 10.5–22.6 s) run beside the pull and finish before it. The
-pulls fetched 1,035–1,067 MB on amd64 and 902 MB on arm64. `submit` is the
+8–15 s across the targets' medians), the pull, then `docker run`. Docker's own start, sshd and the API's
+SSH steps (done at 10.5–22.6 s, medians) run beside the pull and finish before it. The
+pulls fetched 1,035–1,067 MB (medians) on amd64 and 902 MB on arm64. `submit` is the
 API's first event for the Job, which leaves out the CLI's own call.
 
 - **AWS (25.4 s on `m8a`, 33.6 s on spot).** The launch is 6.2 s on demand.
-  Spot adds 4.2 s: EC2 refuses `m8a` in each us-east-2 zone in turn (2.9 s),
+  Spot, in another region and run, took 4.2 s longer: EC2 refuses `m8a` in each us-east-2 zone in turn (2.9 s),
   and the API takes 0.8 s more to move to `m8i`. The pull runs at about 100 MB/s and is
   the largest piece. Kernel to container start went from 18.3 s with v0.5.6's
   724 MB image to 19.3–20.6 s with this 1,000 MB one.
@@ -131,7 +131,7 @@ API's first event for the Job, which leaves out the CLI's own call.
   launch request, against 1 s elsewhere, in steps that don't log their time;
   splitting them is a follow-up. Then the pull: with no resource disk, it
   writes to the 100 GB Premium SSD (P10: 500 IOPS, 100 MB/s), at 21 MB/s on
-  `D4s_v5`, with a 17 s `sync`. Kernel to container start is 68.3 s, against
+  `D4s_v5`, with a 17 s `sync`. That is well under P10's throughput cap, so the limit is likely its 500 IOPS, which this run didn't measure (Cobalt on the same P10 pulls at 28 MB/s). Kernel to container start is 68.3 s, against
   30.7 s on `D4ads_v5`, whose resource disk took the image stores. Cobalt is
   quicker: 45.0 s to the container (Mann–Whitney U=100, exact p<0.0001) and a
   32.6 s pull (U=94, p=0.0003), but it ran in eastus2 and `D4s_v5` in
