@@ -51,11 +51,14 @@ systemd_marks() {
 
 /**
  * The marks, then the container's creation and start, which Docker records
- * on the wall clock, moved onto the uptime clock.
+ * on the wall clock, moved onto the uptime clock. `marks-read` is the read
+ * itself, just before the Running event, so the event's time less it puts the
+ * kernel's start on the API's clock.
  */
 function readCommand(container: string): string {
   return `cat ${BOOT_MARKS_PATH} 2>/dev/null
 up=$(cut -d' ' -f1 /proc/uptime); now=$(date +%s.%N)
+[ -s ${BOOT_MARKS_PATH} ] && echo "marks-read $up"
 set -- $(docker inspect -f '{{.Created}} {{.State.StartedAt}}' ${shellEscape(container)} 2>/dev/null)
 for name in container-created container-started; do
   [ -n "\${1:-}" ] && t=$(date -d "$1" +%s.%N 2>/dev/null) &&

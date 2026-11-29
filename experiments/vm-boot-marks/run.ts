@@ -2,11 +2,12 @@
 /**
  * Live measurement: where the time from a VM Job host's kernel start to its
  * container's start goes, on each cloud. It runs the branch's API and CLI,
- * starts COUNT backmesh runner Jobs per target shaped like `backmesh-4`, and
- * reads the boot marks the branch keeps on each Job's Running event.
+ * starts COUNT backmesh runner Jobs per target shaped like its 4-vCPU
+ * runners, and reads the boot marks the branch keeps on each Job's Running
+ * event.
  *
  * `run [target...] [--count=N] [--rounds=R] [--baseline]` (default: aws gcp
- * azure, 5, 1) starts COUNT Jobs per target in each of R rounds. With
+ * azure cobalt, 5, 1) starts COUNT Jobs per target in each of R rounds. With
  * `--baseline` it also builds the branch with baseline.patch applied (the
  * branch before its cuts) and runs that API beside the branch's, alternating
  * each round's submissions between the two, so both arms meet the same cloud
@@ -56,30 +57,73 @@ const ARMS: Record<Arm['name'], Arm> = {
 };
 const apiUrl = (arm: Arm) => `http://127.0.0.1:${arm.port}`;
 
-/** backmesh v0.5.6's runner image: 724 MB of zstd layers. */
+/**
+ * backmesh v0.7.3-rc.3's runner image, with Rust preinstalled: 1,000 MB of
+ * zstd layers for amd64 and 863 MB for arm64.
+ */
 const IMAGE =
-  'ghcr.io/backmesh/backmesh-runner@sha256:336e995b7a00ab3c3419fbf9f1d89ec9249d297b549198c29656f6c3c16713e4';
+  'ghcr.io/backmesh/backmesh-runner@sha256:40fdb7750bfe3b8f88ebb9d583793f06fd1848f3bdf4e578ae2f441820e13bc2';
 
-type Target = 'aws' | 'gcp' | 'azure';
-/** `backmesh-4` on each cloud (backmesh src/runners/classes.ts), on demand. */
+const awsEnv = () => ({
+  AWS_ACCESS_KEY_ID: required('AWS_ACCESS_KEY_ID'),
+  AWS_SECRET_ACCESS_KEY: required('AWS_SECRET_ACCESS_KEY'),
+});
+const azureEnv = () => ({
+  AZURE_APPLICATION_ID: required('AZURE_CLIENT_ID'),
+  AZURE_SECRET: required('AZURE_CLIENT_SECRET'),
+  AZURE_SUBSCRIPTION_ID: required('AZURE_SUBSCRIPTION_ID'),
+  AZURE_DIRECTORY_ID: required('AZURE_TENANT_ID'),
+});
+
+type Target = 'aws' | 'aws-od' | 'gcp' | 'azure' | 'cobalt';
+type Provider = 'aws' | 'gcp' | 'azure';
+/**
+ * backmesh's 4-vCPU runners (src/runners/classes.ts, runner-jobs.ts): spot on
+ * AWS and GCP, as its default class. Azure runs on demand, on the types our
+ * subscription has quota for: none for `Dadsv5`, 10 vCPUs of `DSv5` in
+ * centralus and 32 of `DPSv6` in eastus2.
+ */
 const TARGETS: Record<
   Target,
-  { vmTypes: string[]; regions: string; disk: string[]; env: () => object }
+  {
+    provider: Provider;
+    vmTypes: string[];
+    regions: string;
+    options: string[];
+    env: () => object;
+  }
 > = {
   aws: {
-    vmTypes: ['m8i.xlarge', 'm7a.xlarge', 'm7i.xlarge', 'm6a.xlarge'],
-    regions: 'us-east-2,us-east-1',
-    // backmesh's gp3 performance (runner-jobs.ts).
-    disk: ['--disk-iops', '4000', '--disk-throughput', '500'],
-    env: () => ({
-      AWS_ACCESS_KEY_ID: required('AWS_ACCESS_KEY_ID'),
-      AWS_SECRET_ACCESS_KEY: required('AWS_SECRET_ACCESS_KEY'),
-    }),
+    provider: 'aws',
+    vmTypes: ['m8a', 'm8i', 'm7a', 'm7i', 'm6a'].map((f) => `${f}.xlarge`),
+    regions: 'us-east-1,us-east-2,us-west-2',
+    // backmesh's gp3 performance.
+    options: ['--spot', '--disk-iops', '4000', '--disk-throughput', '500'],
+    env: awsEnv,
+  },
+  // `m8a` alone on demand: spot refused it in every us-east-2 zone in run
+  // 46196339373, so the spot Jobs measured `m8i`.
+  'aws-od': {
+    provider: 'aws',
+    vmTypes: ['m8a.xlarge'],
+    regions: 'us-east-1,us-east-2,us-west-2',
+    options: ['--disk-iops', '4000', '--disk-throughput', '500'],
+    env: awsEnv,
   },
   gcp: {
-    vmTypes: ['n2-standard-4', 'n2d-standard-4'],
+    provider: 'gcp',
+    vmTypes: ['c4d-standard-4', 'n2-standard-4', 'n2d-standard-4'],
     regions: 'us-east4,us-central1',
-    disk: [],
+    // A spot runner's Hyperdisk Balanced; `n2` and `n2d` keep the tier's pd-ssd.
+    options: [
+      '--spot',
+      '--disk-tier',
+      'high',
+      '--disk-iops',
+      '3000',
+      '--disk-throughput',
+      '750',
+    ],
     env: () => ({
       GCP_PROJECT_ID: required('GCP_PROJECT_ID'),
       GCP_CLIENT_EMAIL: required('GCP_CLIENT_EMAIL'),
@@ -87,15 +131,18 @@ const TARGETS: Record<
     }),
   },
   azure: {
-    vmTypes: ['Standard_D4ads_v5', 'Standard_D4as_v5', 'Standard_D4s_v5'],
-    regions: 'eastus2,centralus,eastus',
-    disk: [],
-    env: () => ({
-      AZURE_APPLICATION_ID: required('AZURE_CLIENT_ID'),
-      AZURE_SECRET: required('AZURE_CLIENT_SECRET'),
-      AZURE_SUBSCRIPTION_ID: required('AZURE_SUBSCRIPTION_ID'),
-      AZURE_DIRECTORY_ID: required('AZURE_TENANT_ID'),
-    }),
+    provider: 'azure',
+    vmTypes: ['Standard_D4s_v5'],
+    regions: 'centralus',
+    options: [],
+    env: azureEnv,
+  },
+  cobalt: {
+    provider: 'azure',
+    vmTypes: ['Standard_D4ps_v6'],
+    regions: 'eastus2',
+    options: [],
+    env: azureEnv,
   },
 };
 
@@ -105,6 +152,10 @@ const TARGETS: Record<
  * run side by side; container-run waits for both.
  */
 const PIECES: [piece: string, from: string, to: string][] = [
+  // The API's clock, moved onto the kernel's (samples).
+  ['launch', 'submit', 'kernel'],
+  ['submit to the landed launch request', 'submit', 'vm-request'],
+  ['launch request to kernel', 'vm-request', 'kernel'],
   ['kernel and initrd', 'kernel', 'userspace'],
   ['systemd to cloud-init', 'userspace', 'cloud-init-local'],
   ['cloud-init local stage', 'cloud-init-local', 'network-online'],
@@ -302,10 +353,8 @@ async function terminateAndAwaitCleanup(
         `(SELECT COUNT(*) FROM vms v WHERE v.workload_id = w.id AND v.ended_at IS NULL) AS live_vms ` +
         `FROM workloads w WHERE w.id IN (${sqlList(ids)})`,
     );
-    if (
-      rows.length === ids.length &&
-      rows.every((row) => row.cleaned_at !== null && row.live_vms === 0)
-    )
+    // An ID the inventory holds but the API refused has no row and no VM.
+    if (rows.every((row) => row.cleaned_at !== null && row.live_vms === 0))
       return rows;
     if (Date.now() > deadline) throw new Error('Jobs were not cleaned up');
     await sleep(10_000);
@@ -345,9 +394,10 @@ function samples(arm: Arm, ids: string[]) {
     vm_type: string | null;
     region: string | null;
     availability_zone: string | null;
+    created_at: number;
   }>(
     arm,
-    `SELECT workload_id, vm_type, region, availability_zone FROM vms ` +
+    `SELECT workload_id, vm_type, region, availability_zone, created_at FROM vms ` +
       `WHERE workload_id IN (${sqlList(ids)}) ORDER BY created_at`,
   );
   return workloads.map((workload) => {
@@ -363,7 +413,17 @@ function samples(arm: Arm, ids: string[]) {
       kernel: 0,
       ...(meta('running').bootMarks as Record<string, number> | undefined),
     };
-    const vm = vms.findLast((v) => v.workload_id === workload.id);
+    const attempts = vms.filter((v) => v.workload_id === workload.id);
+    const vm = attempts.at(-1);
+    // The Running event follows the marks' read at once, so the API's times
+    // land on the kernel's clock as their seconds before that event.
+    const runningAt = own.findLast((e) => e.state === 'running')?.created_at;
+    if (runningAt !== undefined && 'marks-read' in marks) {
+      const onKernel = (at: number) =>
+        round2(marks['marks-read']! - (runningAt - at) / 1000);
+      marks.submit = onKernel(first);
+      if (vm) marks['vm-request'] = onKernel(vm.created_at);
+    }
     return {
       id: workload.id,
       arm: arm.name,
@@ -371,6 +431,7 @@ function samples(arm: Arm, ids: string[]) {
       vmType: vm?.vm_type ?? null,
       region: vm?.region ?? null,
       zone: vm?.availability_zone ?? null,
+      launchAttempts: attempts.length,
       marks,
       imagePull: meta('downloading').imagePull ?? null,
       // The API's steps, in seconds after the Job's first event.
@@ -413,12 +474,16 @@ function summarize(jobs: ReturnType<typeof samples>) {
   };
 }
 
+/** One credential per provider: the API refuses the same one twice. */
 function addCredentials(arm: Arm, targets: Target[]) {
-  for (const target of targets)
+  const providers = new Map(
+    targets.map((target) => [TARGETS[target].provider, TARGETS[target].env]),
+  );
+  for (const [provider, env] of providers)
     cli(
       arm,
-      ['credentials', 'new', `${target}-spike`, '--provider', target],
-      TARGETS[target].env(),
+      ['credentials', 'new', `${provider}-spike`, '--provider', provider],
+      env(),
     );
 }
 
@@ -433,7 +498,7 @@ function newInventory(): Inventory {
 }
 
 /**
- * Submit Job `id` of `image` with `args` to `arm`, shaped like `backmesh-4`;
+ * Submit Job `id` of `image` with `args` to `arm`, shaped like a runner;
  * the inventory holds it for cleanup first.
  */
 function submit(
@@ -454,13 +519,13 @@ function submit(
     '--id',
     id,
     '--credentials',
-    `${target}-spike`,
+    `${spec.provider}-spike`,
     '--regions',
     spec.regions,
     ...spec.vmTypes.flatMap((vmType) => ['--vm-type', vmType]),
     '--disk-size',
     '100',
-    ...spec.disk,
+    ...spec.options,
     '--host-docker',
     '--shm-size',
     '8g',
@@ -511,8 +576,7 @@ async function run(
         arms.map((arm) => {
           const own = jobs.filter(
             (job) =>
-              job.arm === arm.name &&
-              job.id.startsWith(`boot-marks-${target}-`),
+              job.arm === arm.name && inventory.jobs[job.id]?.target === target,
           );
           return [
             arm.name,
@@ -652,7 +716,9 @@ if (command === 'run') {
     rest.find((arg) => arg.startsWith('--rounds='))?.slice(9) ?? 1,
   );
   const named = rest.filter((arg) => !arg.startsWith('--'));
-  const targets = (named.length ? named : ['aws', 'gcp', 'azure']) as Target[];
+  const targets = (
+    named.length ? named : ['aws', 'gcp', 'azure', 'cobalt']
+  ) as Target[];
   for (const target of targets)
     if (!(target in TARGETS)) throw new Error(`Unknown target ${target}`);
   await run(targets, count, rounds, rest.includes('--baseline'));
