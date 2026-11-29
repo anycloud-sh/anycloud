@@ -195,12 +195,11 @@ const TARGETS: Record<
   cpd: {
     provider: 'azure',
     vmTypes: ['Standard_D4pds_v6'],
-    regions: 'centralus',
+    regions: 'eastus',
     options: [],
     env: azureEnv,
   },
   // `azure`'s with a local SCSI temp disk (AMD, where `D4s_v5` is Intel).
-
   ads: {
     provider: 'azure',
     vmTypes: ['Standard_D4ads_v5'],
