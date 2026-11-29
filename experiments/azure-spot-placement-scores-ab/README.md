@@ -22,9 +22,8 @@ Each round runs both arms once, in random order: a spot Job of one 2-vCPU
 type allowed in the run's regions. Our subscription's spot quota is 3 vCPUs a
 region, so trials run one at a time and each waits for its VM to be deleted.
 A trial records the time from submitting the Job to the API recording its
-VM's IP (accepted) and to the Job running (running), the region it landed
-in, and how many launch attempts got no VM first. The Job is terminated once
-it runs. The report counts the `scores` API's failed score reads, after
+VM's IP (accepted), the region it landed in, and how many launch attempts
+got no VM first. The Job is terminated once its VM is accepted. The report counts the `scores` API's failed score reads, after
 which it keeps the price order.
 
 Cleanup terminates every Job of the run through its API, waits for both APIs

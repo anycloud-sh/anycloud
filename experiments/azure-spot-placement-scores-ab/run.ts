@@ -67,14 +67,10 @@ interface Trial {
   round: number;
   /** Submission to the API recording the VM's IP. */
   acceptedS: number | null;
-  /** Submission to the Job running on its VM. */
-  runningS: number | null;
   region: string | null;
   /** Launch attempts that got no VM before the one that did. */
   refusals: number;
 }
-
-const LANDED_STATES = ['running', 'completed', 'failed', 'invalid'];
 
 const home = (arm: Arm) => join(state, arm);
 const apiUrl = (arm: Arm) => `http://127.0.0.1:${ARMS[arm].port}`;
@@ -345,12 +341,6 @@ async function trial(
       : undefined;
   }).catch(() => undefined);
   const accepted = Date.now();
-  const running = row?.region
-    ? await until(`${jobId} to run`, 10 * 60_000, 1_000, async () => {
-        const [r] = await query<Row>(arm, vm(''));
-        return LANDED_STATES.includes(r?.state ?? '') ? Date.now() : undefined;
-      }).catch(() => undefined)
-    : undefined;
   const [last] = await query<Row>(arm, vm('')).catch(() => [undefined]);
   await cli(arm, ['terminate', jobId]).catch((e: unknown) =>
     console.warn(String(e)),
@@ -368,7 +358,6 @@ async function trial(
     arm,
     round,
     acceptedS: row?.region ? (accepted - submitted) / 1000 : null,
-    runningS: running ? (running - submitted) / 1000 : null,
     region: row?.region ?? null,
     refusals: last?.refused ?? row?.refused ?? 0,
   };
@@ -381,8 +370,8 @@ const quantile = (xs: number[], q: number) => {
 
 function report(trials: Trial[]): string {
   const lines = [
-    '| Arm | n | Landed | Accepted s, median (p90) | Running s, median (p90) | Refused attempts per launch, median (total) | Regions |',
-    '| --- | --- | --- | --- | --- | --- | --- |',
+    '| Arm | n | Landed | Accepted s, median (p90) | Refused attempts per launch, median (total) | Regions |',
+    '| --- | --- | --- | --- | --- | --- |',
   ];
   const cell = (xs: number[]) =>
     `${quantile(xs, 0.5).toFixed(1)} (${quantile(xs, 0.9).toFixed(1)})`;
@@ -393,7 +382,7 @@ function report(trials: Trial[]): string {
     for (const t of landed)
       regions.set(t.region!, (regions.get(t.region!) ?? 0) + 1);
     lines.push(
-      `| ${arm} | ${mine.length} | ${landed.length} | ${cell(landed.map((t) => t.acceptedS!))} | ${cell(landed.flatMap((t) => (t.runningS === null ? [] : [t.runningS])))} | ${quantile(
+      `| ${arm} | ${mine.length} | ${landed.length} | ${cell(landed.map((t) => t.acceptedS!))} | ${quantile(
         mine.map((t) => t.refusals),
         0.5,
       )} (${mine.reduce((n, t) => n + t.refusals, 0)}) | ${[...regions].map(([r, n]) => `${r} ${n}`).join(', ')} |`,
@@ -430,7 +419,7 @@ async function run(
     for (const arm of shuffle(Object.keys(ARMS) as Arm[])) {
       const t = await trial(inventory, arm, round, type, regions);
       console.log(
-        `r${round} ${arm}: ${t.region ?? 'no VM'}, accepted ${t.acceptedS ?? '-'} s, running ${t.runningS ?? '-'} s, ${t.refusals} refused`,
+        `r${round} ${arm}: ${t.region ?? 'no VM'}, accepted ${t.acceptedS ?? '-'} s, ${t.refusals} refused`,
       );
       trials.push(t);
     }
