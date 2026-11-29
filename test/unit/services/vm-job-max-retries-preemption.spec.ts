@@ -52,6 +52,14 @@ import {
 import { getDB } from '../../../src/api/services/repositories/db.js';
 import config from '../../../src/api/config';
 import { WorkloadState } from '../../../src/shared/workload.js';
+import { pollUntilReady } from '../../../src/shared/utils.js';
+import { VM_RELEASE_CANDIDATE } from '../../../src/api/services/gateways/cloud.js';
+import {
+  currentSetupSignal,
+  drainWorkloadWork,
+  runAbortableSetup,
+  trackWorkloadWork,
+} from '../../../src/api/services/workload-work-registry.js';
 import { makeMockCloudCompute } from '../helpers/fixtures';
 import { seedSpotWorkloads } from '../helpers/seed';
 
@@ -88,5 +96,48 @@ describe('a spot VM Job preempted while it runs', () => {
     expect((await getWorkloadQueryStore().getWorkload(id!))?.state).toBe(
       WorkloadState.Recovering,
     );
+  });
+});
+
+describe('a spot VM Job preempted during setup', () => {
+  beforeAll(() => {
+    config.cipherKey = randomBytes(32).toString('hex');
+  });
+
+  beforeEach(() => {
+    resetPersistence();
+    vi.clearAllMocks();
+  });
+
+  it('stops its in-flight setup and is replaced without spending --max-retries 0', async () => {
+    vi.mocked(createComputeProvider).mockReturnValue(
+      makeMockCloudCompute({
+        verifyVMPreemption: vi.fn().mockResolvedValue(true),
+        observeVMReleaseOnce: vi.fn().mockResolvedValue(VM_RELEASE_CANDIDATE),
+      }),
+    );
+    const [id] = await seedSpotWorkloads(1, WorkloadState.Initializing);
+    await getDB().query('UPDATE workloads SET max_retries = 0 WHERE id = ?', [
+      id,
+    ]);
+    // The initializing step's SSH wait on a VM that no longer answers.
+    const setup = runAbortableSetup(id!, () =>
+      pollUntilReady({
+        items: [id!],
+        getKey: String,
+        check: async () => false,
+        intervalMs: 50,
+        signal: currentSetupSignal(),
+      }),
+    );
+    trackWorkloadWork(id!, setup);
+
+    await runWorkloadReconcileOnce();
+    await expect(setup).rejects.toThrow();
+    await drainWorkloadWork(id!);
+    await runWorkloadReconcileOnce();
+
+    const job = await getWorkloadQueryStore().getWorkload(id!);
+    expect(job?.state).toBe(WorkloadState.Queued);
   });
 });

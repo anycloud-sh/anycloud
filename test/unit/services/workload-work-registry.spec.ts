@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  abortWorkloadSetup,
   activeWorkloadWorkCount,
+  currentSetupSignal,
+  outsideSetup,
+  runAbortableSetup,
   drainWorkloadWork,
   hasWorkloadWork,
   trackWorkloadWork,
@@ -132,5 +136,27 @@ describe('workload work registry', () => {
     await drainWorkloadWork('later-operation');
     expect(hasWorkloadWork('later-operation')).toBe(false);
     expect(activeWorkloadWorkCount()).toBe(countBefore);
+  });
+
+  it("scopes a setup's signal to its own work, not work it schedules outside", async () => {
+    let inner: AbortSignal | undefined;
+    let outside: AbortSignal | undefined = new AbortController().signal;
+    const timer = deferred<void>();
+    await runAbortableSetup('scoped', async () => {
+      inner = currentSetupSignal();
+      outsideSetup(() =>
+        setTimeout(() => {
+          outside = currentSetupSignal();
+          timer.resolve();
+        }, 0),
+      );
+    });
+    await timer.promise;
+
+    expect(inner).toBeInstanceOf(AbortSignal);
+    expect(outside).toBeUndefined();
+    // A settled setup forgets its controller; a later abort reaches nothing.
+    abortWorkloadSetup('scoped');
+    expect(inner?.aborted).toBe(false);
   });
 });

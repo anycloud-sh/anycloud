@@ -6,7 +6,49 @@
  * not stop the underlying work, so the workload remains fenced until every
  * registered promise settles.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 const workloadWork = new Map<string, Set<Promise<void>>>();
+const setupAborts = new Map<string, AbortController>();
+const setupSignal = new AsyncLocalStorage<AbortSignal>();
+
+/**
+ * Run a workload's step under a signal that `abortWorkloadSetup` fires. The
+ * SSH transport and setup's polls read it, so every command the step sends to
+ * its VM, now or later, stops at once. Scoped to the step, not the pipeline,
+ * whose reconciler wakes run other workloads' work.
+ */
+export function runAbortableSetup<T>(
+  workloadId: string,
+  setup: () => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  setupAborts.set(workloadId, controller);
+  const work = setupSignal.run(controller.signal, setup);
+  // A side branch, so the caller sees the step's own promise settle.
+  const forget = () => {
+    if (setupAborts.get(workloadId) === controller) {
+      setupAborts.delete(workloadId);
+    }
+  };
+  void work.then(forget, forget);
+  return work;
+}
+
+/** Stop a setup whose VM is gone, so its in-flight work settles now. */
+export function abortWorkloadSetup(workloadId: string): void {
+  setupAborts.get(workloadId)?.abort();
+}
+
+/** Run work, and whatever it schedules, outside any step's setup signal. */
+export function outsideSetup<T>(work: () => T): T {
+  return setupSignal.exit(work);
+}
+
+/** The signal of the setup this code runs in, if any. */
+export function currentSetupSignal(): AbortSignal | undefined {
+  return setupSignal.getStore();
+}
 
 export function trackWorkloadWork<T>(
   workloadId: string,

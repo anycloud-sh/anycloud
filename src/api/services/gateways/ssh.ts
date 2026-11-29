@@ -21,6 +21,7 @@ import {
 import net from 'node:net';
 import { join, posix as posixPath } from 'node:path';
 import { log } from '../logger.js';
+import { currentSetupSignal } from '../workload-work-registry.js';
 import {
   ConcurrencyLimiter,
   shellEscape,
@@ -671,9 +672,18 @@ export class SSHManager implements VmTransport {
     command: string,
     options: RemoteProcessOptions = {},
   ): Promise<RemoteProcessResult> {
+    // A workload setup's commands stop with it (`abortWorkloadSetup`).
+    const setup = currentSetupSignal();
+    const signal =
+      setup && options.signal
+        ? AbortSignal.any([setup, options.signal])
+        : (setup ?? options.signal);
     const releaseSession = this.acquireUserSession();
     try {
-      return await this.runAdmittedRemoteProcess(command, options);
+      return await this.runAdmittedRemoteProcess(command, {
+        ...options,
+        signal,
+      });
     } finally {
       releaseSession();
     }
@@ -797,6 +807,7 @@ export class SSHManager implements VmTransport {
             command: command.slice(0, 100),
           }),
         shouldRetry: (error) => !(error instanceof SSHUserSessionCapacityError),
+        signal: currentSetupSignal(),
       },
     );
 
@@ -853,6 +864,7 @@ export class SSHManager implements VmTransport {
             bytes: payload.length,
           }),
         shouldRetry: (error) => !(error instanceof SSHUserSessionCapacityError),
+        signal: currentSetupSignal(),
       },
     );
 
@@ -906,6 +918,7 @@ export class SSHManager implements VmTransport {
 
   /** Kernel-level TCP reachability probe used during VM boot. */
   async portReachable(timeoutMs = 5_000): Promise<boolean> {
+    if (currentSetupSignal()?.aborted) return false;
     return await new Promise((resolve) => {
       const socket = new net.Socket();
       const done = (result: boolean) => {

@@ -547,6 +547,8 @@ export interface PollOptions<T> {
   intervalMs?: number;
   /** Max polling iterations before throwing. Unbounded if omitted. */
   maxAttempts?: number;
+  /** Stops the poll with the signal's reason. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -574,11 +576,19 @@ export interface PollOptions<T> {
 export async function pollUntilReady<T>(
   options: PollOptions<T>,
 ): Promise<void> {
-  const { items, getKey, check, intervalMs = 10_000, maxAttempts } = options;
+  const {
+    items,
+    getKey,
+    check,
+    intervalMs = 10_000,
+    maxAttempts,
+    signal,
+  } = options;
   const pending = new Set(items.map(getKey));
 
   let attempt = 0;
   while (pending.size > 0) {
+    signal?.throwIfAborted();
     if (maxAttempts !== undefined && attempt >= maxAttempts) {
       const remaining = [...pending].join(', ');
       throw new Error(
@@ -597,7 +607,7 @@ export async function pollUntilReady<T>(
     }
 
     if (pending.size > 0) {
-      await sleep(intervalMs);
+      await sleep(intervalMs, signal);
     }
     attempt++;
   }

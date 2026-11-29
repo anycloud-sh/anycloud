@@ -45,8 +45,8 @@ describe('WorkloadEventStore', () => {
     );
   });
 
-  describe('countStateEvents', () => {
-    it("counts a state's events since the latest resubmission", async () => {
+  describe('countRecoveries', () => {
+    it('counts Recovering events that interrupted the program since the latest resubmission', async () => {
       const id = 'recovery-count';
       await createWorkload(getDB(), {
         ...baseInput,
@@ -60,16 +60,30 @@ describe('WorkloadEventStore', () => {
           `INSERT INTO workload_events (workload_id, state, metadata, created_at) VALUES (?, ?, ?, ?)`,
           [id, state, reason ? JSON.stringify({ reason }) : null, Date.now()],
         );
+      await event(WorkloadState.Running);
       await event(WorkloadState.Recovering);
+      await event(WorkloadState.Starting);
       await event(WorkloadState.Recovering);
-      expect(
-        await eventLog().countStateEvents(id, WorkloadState.Recovering),
-      ).toBe(2);
+      // Setup that never started the container repeats nothing.
+      for (const setup of [
+        WorkloadState.Initializing,
+        WorkloadState.Downloading,
+        WorkloadState.Syncing,
+      ]) {
+        await event(setup);
+        await event(WorkloadState.Recovering);
+      }
+      expect(await eventLog().countRecoveries(id)).toEqual({
+        disruptions: 2,
+        setup: 3,
+      });
       await event(WorkloadState.Queued, 'resubmitted');
+      await event(WorkloadState.Running);
       await event(WorkloadState.Recovering);
-      expect(
-        await eventLog().countStateEvents(id, WorkloadState.Recovering),
-      ).toBe(1);
+      expect(await eventLog().countRecoveries(id)).toEqual({
+        disruptions: 1,
+        setup: 0,
+      });
       // The flags round-trip through the record.
       expect(
         (await queries().getWorkload(id))?.requireNestedVirtualization,

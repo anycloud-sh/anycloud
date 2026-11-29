@@ -382,14 +382,22 @@ export class WorkloadEventStore {
     return rows[0]?.n ?? 0;
   }
 
-  /** Transitions into `state` since the latest resubmission: a VM Job's Recovering events are its disruptions. */
-  async countStateEvents(id: string, state: WorkloadState): Promise<number> {
-    const rows = await this.db.query<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM workload_events WHERE workload_id = ? AND state = ?
-         AND id > COALESCE((SELECT MAX(id) FROM workload_events WHERE workload_id = ?
-           AND json_valid(metadata) AND json_extract(metadata, '$.reason') = 'resubmitted'), 0)`,
-      [id, state, id],
+  /** A VM Job's Recovering events since the latest resubmission: disruptions, after its container could start, and those entered from setup. */
+  async countRecoveries(
+    id: string,
+  ): Promise<{ disruptions: number; setup: number }> {
+    const rows = await this.db.query<{ disruptions: number; setup: number }>(
+      `SELECT COALESCE(SUM(NOT setup), 0) AS disruptions, COALESCE(SUM(setup), 0) AS setup FROM (
+         SELECT (SELECT p.state FROM workload_events p WHERE p.workload_id = e.workload_id AND p.id < e.id
+           ORDER BY p.id DESC LIMIT 1) IN ('${WorkloadState.Initializing}', '${WorkloadState.Downloading}', '${WorkloadState.Syncing}') AS setup
+         FROM workload_events e WHERE e.workload_id = ? AND e.state = '${WorkloadState.Recovering}'
+           AND e.id > COALESCE((SELECT MAX(id) FROM workload_events WHERE workload_id = ?
+             AND json_valid(metadata) AND json_extract(metadata, '$.reason') = 'resubmitted'), 0))`,
+      [id, id],
     );
-    return rows[0]?.n ?? 0;
+    return {
+      disruptions: rows[0]?.disruptions ?? 0,
+      setup: rows[0]?.setup ?? 0,
+    };
   }
 }

@@ -17,6 +17,10 @@ import {
   encryptSecret,
 } from '../../../../src/api/services/secret-crypto.js';
 import { log } from '../../../../src/api/services/logger';
+import {
+  abortWorkloadSetup,
+  runAbortableSetup,
+} from '../../../../src/api/services/workload-work-registry.js';
 
 vi.mock('../../../../src/api/services/logger', () => ({
   log: {
@@ -222,6 +226,31 @@ describe('SSHManager key handling', () => {
 });
 
 describe('SSHManager command semantics', () => {
+  it("stops a setup's in-flight command when its setup is aborted, without a retry", async () => {
+    const commands: string[][] = [];
+    vi.spyOn(sshProcesses, 'runSshProcess').mockImplementation(
+      async (args, options) => {
+        // The control master is alive; the command hangs on a gone VM.
+        if (args.includes('-O')) return { code: 0, signal: null };
+        commands.push(args);
+        return await new Promise((_, reject) =>
+          options?.signal?.addEventListener('abort', () =>
+            reject(new Error('SSH command aborted')),
+          ),
+        );
+      },
+    );
+
+    const setup = runAbortableSetup('preempted', () =>
+      createMockSSH().exec('install_docker', 5),
+    );
+    await vi.waitFor(() => expect(commands).toHaveLength(1));
+    abortWorkloadSetup('preempted');
+
+    await expect(setup).rejects.toThrow(/aborted/);
+    expect(commands).toHaveLength(1);
+  });
+
   it('propagates a queued check failure without treating the master as dead', async () => {
     const error = new sshProcesses.SshLaunchError('SSH launch queue is full');
     const start = vi
