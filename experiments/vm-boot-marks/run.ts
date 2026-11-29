@@ -80,10 +80,10 @@ type Target =
   | 'aws-od'
   | 'gcp'
   | 'azure'
-  | 'azure-p20'
-  | 'azure-p30'
+  | 'az-p20'
+  | 'az-p30'
   | 'cobalt'
-  | 'cobalt-p30';
+  | 'cob-p30';
 type Provider = 'aws' | 'gcp' | 'azure';
 /**
  * backmesh's 4-vCPU runners (src/runners/classes.ts, runner-jobs.ts): spot on
@@ -147,9 +147,9 @@ const TARGETS: Record<
     options: [],
     env: azureEnv,
   },
-  // Premium SSD P20 (512 GB: 2,300 IOPS, 150 MB/s) and P30 (1 TB: 5,000
+  // Short names: a Job ID holds at most 28 characters. Premium SSD P20 (512 GB: 2,300 IOPS, 150 MB/s) and P30 (1 TB: 5,000
   // IOPS, 200 MB/s) against P10's 500 IOPS and 100 MB/s.
-  'azure-p20': {
+  'az-p20': {
     provider: 'azure',
     vmTypes: ['Standard_D4s_v5'],
     regions: 'centralus',
@@ -157,7 +157,7 @@ const TARGETS: Record<
     diskSizeGb: 512,
     env: azureEnv,
   },
-  'azure-p30': {
+  'az-p30': {
     provider: 'azure',
     vmTypes: ['Standard_D4s_v5'],
     regions: 'centralus',
@@ -172,7 +172,7 @@ const TARGETS: Record<
     options: [],
     env: azureEnv,
   },
-  'cobalt-p30': {
+  'cob-p30': {
     provider: 'azure',
     vmTypes: ['Standard_D4ps_v6'],
     regions: 'eastus2',
