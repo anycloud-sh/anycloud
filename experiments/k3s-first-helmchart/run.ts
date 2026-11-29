@@ -239,6 +239,7 @@ async function main(): Promise<void> {
       ).length,
     };
   });
+  for (const loop of loops) loop.kill('SIGKILL');
   writeFileSync(
     join(output, 'summary.json'),
     `${JSON.stringify(summary, null, 2)}\n`,
