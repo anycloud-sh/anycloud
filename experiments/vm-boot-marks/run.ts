@@ -86,6 +86,8 @@ type Target =
   | 'cp30'
   | 'cpc'
   | 'cpd'
+  | 'cs2'
+  | 'cd2'
   | 'ads';
 type Provider = 'aws' | 'gcp' | 'azure';
 /**
@@ -195,8 +197,24 @@ const TARGETS: Record<
   cpd: {
     provider: 'azure',
     vmTypes: ['Standard_D4pds_v6'],
-    regions: 'eastus',
+    regions: 'centralus',
     options: [],
+    env: azureEnv,
+  },
+  // The same pair at 2 vCPUs on spot, which fits our 3 spot vCPUs one VM
+  // at a time (`--serial`).
+  cs2: {
+    provider: 'azure',
+    vmTypes: ['Standard_D2ps_v6'],
+    regions: 'centralus',
+    options: ['--spot'],
+    env: azureEnv,
+  },
+  cd2: {
+    provider: 'azure',
+    vmTypes: ['Standard_D2pds_v6'],
+    regions: 'centralus',
+    options: ['--spot'],
     env: azureEnv,
   },
   // `azure`'s with a local SCSI temp disk (AMD, where `D4s_v5` is Intel).
