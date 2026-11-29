@@ -16,7 +16,8 @@ export const SYSTEM_RELEASE_K3S_VERSION = 'v1.35.10+k3s1';
 export const SYSTEM_RELEASE_K3S_SHA256 =
   '5cd49f0faca5b2ea4355d4761e7b1445b8aa05cd50e612fd9c370551db49e5e2';
 // The bundled helm-controller (v0.17.9 in this K3s build) follows the K3s pin
-// and is not installed separately; the Job image is the one this build ships.
+// and is not installed separately; the Job image is the one this build ships,
+// whose klipper-helm (v0.13) runs Helm 4, not Helm 3.
 export const SYSTEM_RELEASE_HELM_JOB_IMAGE =
   'mirror.gcr.io/rancher/klipper-helm:v0.13.3-build20261021@sha256:391ec9f4824d631c49b52c1e3d10e4a2ced37a784afd75852e34bb2a6c7309b1';
 

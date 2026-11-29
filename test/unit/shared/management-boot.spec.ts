@@ -472,7 +472,8 @@ describe('management VM boot script', () => {
     const wait = /\ncrd_deadline=[\s\S]*?\ndone\n/.exec(body)![0];
     const dir = mkdtempSync(join(tmpdir(), 'boot-crd-'));
     try {
-      // A K3s whose CRD never establishes and whose log read fails.
+      // A K3s whose CRD never establishes, whose log read fails, and whose
+      // install Job exists only once the test writes job-exists.
       writeFileSync(
         join(dir, 'k3s'),
         [
@@ -482,6 +483,7 @@ describe('management VM boot script', () => {
           '  *"get pods -A"*) echo "helm-install-anycloud-api-ingress-x 0/1 ImagePullBackOff" ;;',
           '  *"get events -A"*) echo "Failed to pull image rancher/klipper-helm: 429 Too Many Requests" ;;',
           '  *"logs job/helm-install-anycloud-api-ingress"*) echo "no logs" >&2; exit 1 ;;',
+          `  *"get job/helm-install-anycloud-api-ingress"*) [ -e ${dir}/job-exists ] && exit 0; echo 'Error from server (NotFound): jobs.batch "helm-install-anycloud-api-ingress" not found' >&2; exit 1 ;;`,
           '  *) exit 9 ;;',
           'esac',
         ].join('\n'),
@@ -489,21 +491,37 @@ describe('management VM boot script', () => {
       );
       writeFileSync(
         join(dir, 'journalctl'),
-        '#!/bin/sh\necho \'level=error msg="helm-controller: failed to pull"\'\n',
+        [
+          '#!/bin/sh',
+          'echo \'E1129 kuberuntime_image.go:43] "Failed to pull image" image="rancher/klipper-helm"\'',
+          'echo \'level=error msg="error syncing helmchart: values: token=hunter2"\'',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(dir, 'systemctl'),
+        `#!/bin/sh\necho "$*" >> ${dir}/systemctl.log\n`,
         { mode: 0o755 },
       );
       const local = (diagnose + wait)
         .replaceAll('/usr/local/bin/k3s', join(dir, 'k3s'))
+        .replaceAll('/var/lib/anycloud/boot', dir)
         .replaceAll('sleep 5', 'sleep 0')
         .replace(/\$\(date \+%s\) \+ \d+/, '$(date +%s)');
-      const result = spawnSync(
-        'bash',
-        ['-c', `set -euo pipefail\nlog() { echo "$*"; }\n${local}`],
-        {
-          encoding: 'utf8',
-          env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
-        },
-      );
+      const run = () =>
+        spawnSync(
+          'bash',
+          ['-c', `set -euo pipefail\nlog() { echo "$*"; }\n${local}`],
+          {
+            encoding: 'utf8',
+            env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+          },
+        );
+      const restarts = () =>
+        existsSync(join(dir, 'systemctl.log'))
+          ? readFileSync(join(dir, 'systemctl.log'), 'utf8')
+          : '';
+      const result = run();
       // Exit 1, not 70: the unit restarts and waits again.
       expect(result.status, result.stderr).toBe(1);
       expect(result.stdout).toContain(
@@ -515,7 +533,21 @@ describe('management VM boot script', () => {
       expect(result.stdout).toContain('ImagePullBackOff');
       expect(result.stdout).toContain('429 Too Many Requests');
       expect(result.stdout).toContain('no logs');
-      expect(result.stdout).toContain('helm-controller: failed to pull');
+      expect(result.stdout).toContain('"Failed to pull image"');
+      // Only pull errors come from the journal, never a line with chart values.
+      expect(result.stdout).not.toContain('hunter2');
+      // No install Job: helm-controller missed the chart, so K3s restarts once.
+      expect(restarts()).toBe('restart k3s-anycloud.service\n');
+      expect(result.stdout).toContain(
+        'no helm-install-anycloud-api-ingress Job; restarting K3s once',
+      );
+      expect(run().status).toBe(1);
+      expect(restarts()).toBe('restart k3s-anycloud.service\n');
+      // With the Job there, a stall is the install's own: no restart.
+      rmSync(join(dir, 'k3s-restarted-for-ingress'));
+      writeFileSync(join(dir, 'job-exists'), '');
+      expect(run().status).toBe(1);
+      expect(restarts()).toBe('restart k3s-anycloud.service\n');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

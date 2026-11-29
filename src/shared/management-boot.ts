@@ -538,7 +538,7 @@ create() {
   done
 }
 # A stalled chart install's state, for the console capture: Pods, events,
-# the install Job's log and helm-controller's errors, none of them secret.
+# the install Job's log and K3s's image pull errors, none of them secret.
 diagnose() {
   local namespace=$1 job=$2
   log "diagnosis of $namespace/$job:"
@@ -546,7 +546,7 @@ diagnose() {
     ${K3S_BINARY} kubectl get pods -A -o wide
     ${K3S_BINARY} kubectl get events -A --sort-by=.lastTimestamp | tail -n 40
     ${K3S_BINARY} kubectl -n "$namespace" logs "job/$job" --tail=40
-    journalctl -u ${K3S_UNIT} --no-pager -n 2000 | grep -iE 'helm|pull' | grep -iE 'error|fail' | tail -n 20
+    journalctl -u ${K3S_UNIT} --no-pager -n 2000 | grep -E 'ErrImagePull|ImagePullBackOff|[Ff]ailed to pull' | cut -c1-400 | tail -n 20
   } 2>&1 || true
 }
 create 20-ingress
@@ -557,6 +557,15 @@ until ${K3S_BINARY} kubectl wait --for=condition=established crd/${API_INGRESS_C
   if [ "$(date +%s)" -ge "$crd_deadline" ]; then
     log "${API_INGRESS_CRD} not Established in ${CRD_WAIT_SECONDS / 60} minutes"
     diagnose kube-system ${helmJobName(API_INGRESS_RELEASE)}
+    # No install Job means helm-controller never saw the chart: a watch
+    # event the apiserver's cache dropped (kine#731). Restarting K3s once
+    # rebuilds the cache from a fresh list; then the unit runs again.
+    if [ ! -e ${STATE}/k3s-restarted-for-ingress ] &&
+       grep -q NotFound <<<"$(${K3S_BINARY} kubectl -n kube-system get job/${helmJobName(API_INGRESS_RELEASE)} 2>&1)"; then
+      log "no ${helmJobName(API_INGRESS_RELEASE)} Job; restarting K3s once"
+      touch ${STATE}/k3s-restarted-for-ingress
+      systemctl restart ${K3S_UNIT}
+    fi
     exit 1
   fi
   sleep 5
