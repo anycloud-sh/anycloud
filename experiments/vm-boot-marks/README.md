@@ -10,7 +10,9 @@
   46198124284 (2026-11-28) re-measured on today's runner types, with the
   launch. Runs 46232792188 and 46235597993 (`a7560a9b6`, 2026-11-29) measured Azure's
   launch cut against its baseline and a 1 TB disk for the pull, interleaved,
-  ten Jobs per arm. Every run gave marks from all its Jobs and confirmed cleanup.
+  ten Jobs per arm. Runs 46281482581, 46284616309, 46287616113 and 46290753401
+  (2026-11-29) tried Azure's local-disk Cobalt type and launched nothing. Every
+  run gave marks from all its Jobs, or launched none, and confirmed cleanup.
   The results are below.
 - Decision record: backmesh/backmesh#97, row C14. A backmesh runner's
   queued→first step is 44 s against GitHub's 4 s; 18–22 s of it is between
@@ -20,12 +22,9 @@
 - Run: `experiments/vm-boot-marks/run.ts` through the
   [Spike workflow](../../.github/workflows/spike.yml), with `arguments` `[]`
   and `cleanup_arguments` `["cleanup"]`. `["run", "<target>", ...]` runs only
-  the named targets (`aws`, `aws-od`, `gcp`, `azure`, `cobalt`, and `ap20`,
-  `ap30` and `cp30`: `azure` on a 512 GB or 1 TB disk and `cobalt` on 1 TB);
-  `--count=N`
-  sets the Jobs per
-  target (default 5). `--rounds=R` runs R rounds
-  of them. `--baseline` also builds this checkout with `baseline.patch`
+  the named targets (in the table below); `--count=N` sets the Jobs per
+  target (default 5). `--rounds=R` runs R rounds of them, and `--serial` runs
+  one target at a time in each round, for a small quota. `--baseline` also builds this checkout with `baseline.patch`
   applied, which removes the cut under test: now Azure's launch cut
   (`f4f23ec87`). It runs that API beside the branch's and alternates each
   round's submissions between the two, so both arms meet the same cloud at
@@ -53,10 +52,14 @@ zstd layers for amd64, 863 MB for arm64, pinned by digest), `--host-docker`,
 | `cobalt`       | on-demand `Standard_D4ps_v6` (arm64)                     | eastus2                         | Premium SSD P10                      |
 | `ap20`, `ap30` | as `azure`                                               | centralus                       | Premium SSD P20 (512 GB), P30 (1 TB) |
 | `cp30`         | as `cobalt`                                              | eastus2                         | Premium SSD P30 (1 TB)               |
+| `cpc`, `cpd`   | on-demand `Standard_D4ps_v6`, `Standard_D4pds_v6`        | centralus                       | P10; `cpd` with a local NVMe disk    |
+| `cs2`, `cd2`   | spot `Standard_D2ps_v6`, `Standard_D2pds_v6`             | centralus                       | P10; `cd2` with a local NVMe disk    |
+| `ads`          | on-demand `Standard_D4ads_v5`                            | centralus                       | P10, with a local SCSI disk          |
 
 Azure runs on our own subscription (`azure_subscription` `own`), whose quota
-allows these: none for `Dadsv5`, 10 vCPUs of `DSv5` in centralus and 32 of
-`DPSv6` in eastus2. The Job's argument is
+allows these: 10 vCPUs of `DSv5` in centralus, 32 of `DPSv6` in eastus2 and
+centralus, 10 of `Dpdsv6` in eastus, eastus2 and centralus, 3 spot vCPUs,
+and none for `Dadsv5` (support ticket 2611290010000075). The Job's argument is
 `timings`, which the runner's entrypoint answers at once and exits 0 when it
 has no job, so each Job boots exactly as a runner does and then completes.
 
@@ -381,6 +384,73 @@ labelled:
   (U=7, p=0.001) and submit to container start from 82.5 to 70.6 s (U=9,
   p=0.002).
 
+## Azure's local-disk types, 2026-11-29: not run
+
+The plan: `Standard_D4ps_v6` against `Standard_D4pds_v6` (the same Cobalt
+type with a 220 GB local NVMe disk), ten interleaved Jobs each in one region,
+and `D4s_v5` against `D4ads_v5` once `Dadsv5` has quota. Run 46232792188
+showed the pull bound by the P10 OS disk's writes. `D4ads_v5`, whose local
+disk takes the image stores, went from kernel to container start in 30.7 s
+in run 45170484343, with v0.5.6's smaller image; `D4s_v5` took 68.3 s in run 46196339373.
+
+Azure refused every `D4pds_v6` create on our subscription, with 409
+`Following SKUs have failed for Capacity Restrictions` and no zone requested:
+
+| Run         | Type, offer              | Region    | Attempts |
+| ----------- | ------------------------ | --------- | -------- |
+| 46281482581 | `D4pds_v6`, on demand    | eastus2   | 8        |
+| 46284616309 | `D4pds_v6`, on demand    | centralus | 6        |
+| 46287616113 | `D4pds_v6`, on demand    | eastus    | 8        |
+| 46290753401 | `D2pds_v6`, spot (`cd2`) | centralus | 1        |
+
+Those are all the regions where we have `Dpdsv6` quota, over 90 minutes. That
+points to a restriction on the subscription, not a passing shortage. The API
+read the spot refusal as quota or access and stopped (`invalid`). No VM was
+created, and each cleanup confirmed 0 VMs.
+
+### Where the stores go
+
+`D4ads_v5`'s local disk is SCSI. cloud-init mounts it at `/mnt`, and the
+user data binds `/var/lib/docker` and `/var/lib/containerd` onto it before
+containerd starts. A v6 type's local disk is NVMe, which Azure leaves raw, and
+the probe looks only for the SCSI disk's links. So on `D4pds_v6` the stores
+would stay on the P10, and the type would pull no faster than `D4ps_v6`. Run
+45279526845 (#40) showed the same on `D4ads_v6` and `D4ads_v7`. #84 formats
+and mounts the NVMe disk at `/mnt` and binds the stores there; this run
+should measure it. `/workspace`, which a `--host-docker` Job such as a
+backmesh runner mounts from the host, stays on the OS disk on every type,
+`D4ads_v5` included.
+
+### Price
+
+Azure's list prices, Linux, by the hour, from the Retail Prices API on
+2026-11-29, and a 10-minute Job with its P10 disk ($0.027 an hour):
+
+| Type       | Region    | On demand | Spot    | 10-minute Job, on demand | 10-minute Job, spot |
+| ---------- | --------- | --------- | ------- | ------------------------ | ------------------- |
+| `D4ps_v6`  | centralus | $0.158    | $0.0337 | $0.031                   | $0.010              |
+| `D4pds_v6` | centralus | $0.208    | $0.0443 | $0.039                   | $0.012              |
+| `D4ps_v6`  | eastus2   | $0.140    | $0.0259 | $0.028                   | $0.009              |
+| `D4pds_v6` | eastus2   | $0.184    | $0.0340 | $0.035                   | $0.010              |
+| `D4s_v5`   | centralus | $0.217    | $0.0401 | $0.041                   | $0.011              |
+| `D4ads_v5` | centralus | $0.233    | $0.0430 | $0.043                   | $0.012              |
+
+The local disk adds 31–32% on Cobalt and 7% on x86. At those prices a faster
+boot doesn't pay for the disk: cutting 20 s off a 10-minute `D4pds_v6` Job
+saves $0.001, and the disk costs $0.008 more. It buys latency, not cost.
+
+### To run it
+
+Once Azure lifts the restriction, with #84 at the commit (its merge, or a
+branch carrying both), one dispatch measures the Cobalt pair:
+`["run", "cpc", "cpd", "--count=1", "--rounds=10"]`, with `cleanup_arguments`
+`["cleanup"]` and `azure_subscription` `own`. `["diagnose", "cpd",
+"--count=1"]` lists the devices and the stores' mounts (`== disks` in
+`diagnose-<id>.txt`). Once `Dadsv5` has quota, `["run", "azure", "ads",
+"--count=1", "--rounds=10"]` measures the x86 pair; both fit the quota at
+once. `jobs.json` gives each Job's `pull-bytes` and pull marks, for its MB/s,
+and its `vmSeconds`, the VM's billed time.
+
 ## Cost
 
 About $1 a run of fifteen 4-vCPU VMs, each up for 2–5 minutes, at on-demand
@@ -389,7 +459,8 @@ the serial-console A/B's 20 about $1.50, and the diagnose runs' 10 under $1.
 The 2026-11-28 runs' 50 VMs, each up for 2–4 minutes, cost under $1. Run
 46232792188's 60 VMs, each up for 2–4 minutes, cost about $1, and its P30
 disks about $3 more, as Azure bills a managed disk by the hour. Run
-46235597993's 20 VMs cost under $1 and its P30s about $2.
+46235597993's 20 VMs cost under $1 and its P30s about $2. The local-disk
+runs created no VM.
 
 A Job's disk, at Azure's list prices (East US 2, pay as you go, by the hour): P10
 (100 GB) $0.027 an hour, P20 (512 GB) $0.10, P30 (1 TB) $0.185, against $0.19
