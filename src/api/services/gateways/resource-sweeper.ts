@@ -31,6 +31,8 @@ export interface ResourceSweepError {
 export interface ResourceSweepPolicy {
   /** User ids whose resources the caller is authorized to reclaim. */
   readonly reclaimableUserIds: readonly string[];
+  /** Resources stamped by an API whose identity starts with this are reclaimable too. */
+  readonly reclaimableOwnerApiPrefix?: string;
   /** Whether old resources that no installation stamped may be reclaimed. */
   readonly includeUnowned: boolean;
   /** Minimum age for stale-user and unowned resources. */
@@ -214,15 +216,20 @@ export function isResourceSweepCandidate(
   }
   // A resource another installation stamped is never unowned, even without a
   // user tag.
-  const reclaimableOwner = candidate.userId
-    ? policy.reclaimableUserIds.includes(candidate.userId)
-    : policy.includeUnowned && !candidate.ownerApi;
+  const prefix = policy.reclaimableOwnerApiPrefix;
+  const reclaimableApi =
+    prefix !== undefined && !!candidate.ownerApi?.startsWith(prefix);
+  const reclaimableOwner =
+    reclaimableApi ||
+    (candidate.userId
+      ? policy.reclaimableUserIds.includes(candidate.userId)
+      : policy.includeUnowned && !candidate.ownerApi);
   if (!reclaimableOwner) return false;
   if (candidate.detached) return true;
-  // An end mark proves the workload is over only for a user the policy owns.
+  // An end mark proves the workload is over only for an owner the policy owns.
   if (
     policy.reclaimMarkedEnded &&
-    candidate.userId &&
+    (candidate.userId || reclaimableApi) &&
     candidate.endedAt !== undefined &&
     candidate.endedAt !== null
   ) {

@@ -913,8 +913,13 @@ routine recovery.
 CI cleanup is a separate account resource sweep. It calls each provider's
 `CloudResourceSweeper` with an explicit ownership and age policy, discovers
 leaked resources from provider metadata, and never reads workload state or
-sets `cleaned_at`. `CloudCompute` retains only targeted termination operations
-used by the workload cleanup lane.
+sets `cleaned_at`. A test API (`IS_TEST`) mints its identity with a fixed
+prefix, so the policy reclaims what it stamped and no real API's resources.
+The hourly CI Resource Sweep reclaims only what a test API stamped, so what
+a lost runner or cancelled run left goes too. It fails when such resources
+older than the policy's age remain.
+`CloudCompute` retains only targeted termination operations used by the
+workload cleanup lane.
 
 `DELETE /v1/workloads/{id}` commits `terminated` before responding and
 immediately wakes cleanup; it does not wait for provider deletion in the

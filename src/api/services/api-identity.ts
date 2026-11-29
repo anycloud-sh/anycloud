@@ -15,7 +15,12 @@ const API_IDENTITY_PATTERN = /^[0-9a-f]{32}$/;
  * every stamp in the field had this feature already shipped.
  */
 const API_IDENTITY_SCHEME = 'v1';
-const TEST_API_IDENTITY = '00000000000000000000000000000001';
+/**
+ * Every identity a test API (`IS_TEST`) mints starts with this, so CI's sweep
+ * can reclaim what a test API left without reclaiming a real API's resources.
+ */
+export const TEST_API_IDENTITY_PREFIX = '0000000000000000';
+const TEST_API_IDENTITY = `${TEST_API_IDENTITY_PREFIX}0000000000000001`;
 
 let activeApiIdentity: string | undefined;
 
@@ -103,7 +108,11 @@ export async function bindDatabaseApiIdentity(
       const bound = rows[0]?.value;
 
       if (bound === undefined) {
-        const minted = expected ?? randomBytes(16).toString('hex');
+        const minted =
+          expected ??
+          (process.env.IS_TEST === 'true'
+            ? `${TEST_API_IDENTITY_PREFIX}${randomBytes(8).toString('hex')}`
+            : randomBytes(16).toString('hex'));
         tx.query('INSERT INTO _metadata (key, value) VALUES (?, ?)', [
           API_IDENTITY_METADATA_KEY,
           formatApiIdentityStamp(minted),

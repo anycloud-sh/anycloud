@@ -6,6 +6,7 @@
  * to clean up any orphaned resources from previous failed test runs.
  *
  * Usage: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/azure.ts
+ *        (see ./policy.ts for --test-apis-only and --check)
  */
 
 import { ResourceManagementClient } from '@azure/arm-resources';
@@ -13,7 +14,7 @@ import { completeCloudConfig } from '../../src/shared/cloud-config.js';
 import { ClientSecretCredential } from '@azure/identity';
 import { Azure } from '../../src/api/services/gateways/azure';
 import { CloudConfig, CloudType } from '../../src/shared/cloud.js';
-import { CI_RESOURCE_SWEEP_POLICY } from './policy';
+import { CI_CLEANUP } from './policy';
 import { runCloudCleanup } from './runner';
 
 function errorText(error: unknown): string {
@@ -107,7 +108,8 @@ async function main() {
     cleanupUnit: async (region) => {
       const azure = new Azure(completeCloudConfig(mkConfig(region)));
       const result = await azure.sweeper().sweepResources({
-        policy: CI_RESOURCE_SWEEP_POLICY,
+        policy: CI_CLEANUP.policy,
+        dryRun: CI_CLEANUP.check,
       });
       return result;
     },
@@ -121,9 +123,11 @@ async function main() {
         new Azure(
           completeCloudConfig(mkConfig(regions[0] || 'eastus')),
         ).sweeper().sweepStorage!({
-          policy: CI_RESOURCE_SWEEP_POLICY,
+          policy: CI_CLEANUP.policy,
+          dryRun: CI_CLEANUP.check,
         }),
     },
+    check: CI_CLEANUP.check,
   });
 }
 

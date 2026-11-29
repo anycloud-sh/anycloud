@@ -56,9 +56,28 @@ export interface RunCloudCleanupOptions {
    * leak. Those still print in the summary.
    */
   failOnErrors?: boolean;
+  /**
+   * The sweeps ran as dry runs (`--check`): report what they would reclaim and
+   * exit non-zero when they found anything, or could not look, twice in a row.
+   */
+  check?: boolean;
+  /** The wait before a failing check looks again. Defaults to 1 min. */
+  checkRetryMs?: number;
 }
 
 const minutes = (ms: number) => ms / 60_000;
+
+const CHECK_RETRY_MS = 60_000;
+
+/** A check passes when every unit was looked at and none had anything left. */
+function checkPassed(outcomes: readonly CleanupOutcome[]): boolean {
+  return outcomes.every(
+    ({ result, ranToCompletion }) =>
+      ranToCompletion &&
+      result.vmIds.length === 0 &&
+      result.otherResources.length === 0,
+  );
+}
 
 /**
  * A sweep's outcome plus whether it actually got to run. `ranToCompletion` is
@@ -97,74 +116,33 @@ export async function runCloudCleanup(
   const { cloud, units, cleanupUnit, accountWide } = opts;
   const unitLabel = opts.unitLabel ?? 'region';
   const timeoutMs = opts.timeoutMs ?? UNIT_CLEANUP_TIMEOUT_MS;
+  const verb = opts.check ? 'found' : 'removed';
 
   console.log(
     `Running ${cloud} cleanup across ${units.length} ${unitLabel}(s)...`,
   );
 
-  const unitPromises = units.map((unit) =>
-    guarded(
-      (async (): Promise<CleanupOutcome> => {
-        console.log(`Starting cleanup for ${unitLabel}: ${unit}`);
-        try {
-          const result = await cleanupUnit(unit);
-          console.log(
-            `  ${unit}: removed ${result.vmIds.length} VMs, ${result.otherResources.length} other resources`,
-          );
-          return { result, ranToCompletion: true };
-        } catch (error) {
-          console.error(`  ${unit}: cleanup failed:`, error);
-          return {
-            result: {
-              vmIds: [],
-              otherResources: [],
-              errors: [
-                {
-                  resourceType: unitLabel,
-                  resourceId: unit,
-                  error: String(error),
-                },
-              ],
-            },
-            ranToCompletion: false,
-          };
-        }
-      })(),
-      `cleanup for ${unitLabel} ${unit}`,
-      timeoutMs,
-      {
-        resourceType: unitLabel,
-        resourceId: unit,
-        error: `cleanup timed out after ${minutes(timeoutMs)}m (${unitLabel} endpoint unreachable?)`,
-      },
-    ).then((outcome) => ({ unit, ...outcome })),
-  );
-
-  const accountWidePromise: Promise<
-    ({ unit: string } & CleanupOutcome) | null
-  > = accountWide
-    ? guarded(
+  const sweep = async () => {
+    const unitPromises = units.map((unit) =>
+      guarded(
         (async (): Promise<CleanupOutcome> => {
-          console.log(`Starting account-wide ${accountWide.label} cleanup...`);
+          console.log(`Starting cleanup for ${unitLabel}: ${unit}`);
           try {
-            const result = await accountWide.run();
+            const result = await cleanupUnit(unit);
             console.log(
-              `  removed ${result.otherResources.length} ${accountWide.label}s account-wide`,
+              `  ${unit}: ${verb} ${result.vmIds.length} VMs, ${result.otherResources.length} other resources`,
             );
             return { result, ranToCompletion: true };
           } catch (error) {
-            console.error(
-              `  account-wide ${accountWide.label} cleanup failed:`,
-              error,
-            );
+            console.error(`  ${unit}: cleanup failed:`, error);
             return {
               result: {
                 vmIds: [],
                 otherResources: [],
                 errors: [
                   {
-                    resourceType: accountWide.label,
-                    resourceId: 'cleanup-pass',
+                    resourceType: unitLabel,
+                    resourceId: unit,
                     error: String(error),
                   },
                 ],
@@ -173,24 +151,78 @@ export async function runCloudCleanup(
             };
           }
         })(),
-        `account-wide ${accountWide.label} cleanup`,
+        `cleanup for ${unitLabel} ${unit}`,
         timeoutMs,
         {
-          resourceType: accountWide.label,
-          resourceId: 'cleanup-pass',
-          error: `${accountWide.label} cleanup timed out after ${minutes(timeoutMs)}m`,
+          resourceType: unitLabel,
+          resourceId: unit,
+          error: `cleanup timed out after ${minutes(timeoutMs)}m (${unitLabel} endpoint unreachable?)`,
         },
-      ).then((outcome) => ({ unit: 'account-wide', ...outcome }))
-    : Promise.resolve(null);
+      ).then((outcome) => ({ unit, ...outcome })),
+    );
 
-  const [unitOutcomes, accountOutcome] = await Promise.all([
-    Promise.all(unitPromises),
-    accountWidePromise,
-  ]);
+    const accountWidePromise: Promise<
+      ({ unit: string } & CleanupOutcome) | null
+    > = accountWide
+      ? guarded(
+          (async (): Promise<CleanupOutcome> => {
+            console.log(
+              `Starting account-wide ${accountWide.label} cleanup...`,
+            );
+            try {
+              const result = await accountWide.run();
+              console.log(
+                `  ${verb} ${result.otherResources.length} ${accountWide.label}s account-wide`,
+              );
+              return { result, ranToCompletion: true };
+            } catch (error) {
+              console.error(
+                `  account-wide ${accountWide.label} cleanup failed:`,
+                error,
+              );
+              return {
+                result: {
+                  vmIds: [],
+                  otherResources: [],
+                  errors: [
+                    {
+                      resourceType: accountWide.label,
+                      resourceId: 'cleanup-pass',
+                      error: String(error),
+                    },
+                  ],
+                },
+                ranToCompletion: false,
+              };
+            }
+          })(),
+          `account-wide ${accountWide.label} cleanup`,
+          timeoutMs,
+          {
+            resourceType: accountWide.label,
+            resourceId: 'cleanup-pass',
+            error: `${accountWide.label} cleanup timed out after ${minutes(timeoutMs)}m`,
+          },
+        ).then((outcome) => ({ unit: 'account-wide', ...outcome }))
+      : Promise.resolve(null);
 
-  const outcomes = accountOutcome
-    ? [...unitOutcomes, accountOutcome]
-    : unitOutcomes;
+    const [unitOutcomes, accountOutcome] = await Promise.all([
+      Promise.all(unitPromises),
+      accountWidePromise,
+    ]);
+
+    return accountOutcome ? [...unitOutcomes, accountOutcome] : unitOutcomes;
+  };
+
+  let outcomes = await sweep();
+  // A resource still being deleted, or a unit that timed out, gets one more
+  // look before a check fails.
+  if (opts.check && !checkPassed(outcomes)) {
+    const retryMs = opts.checkRetryMs ?? CHECK_RETRY_MS;
+    console.log(`\nChecking again in ${retryMs / 1000}s...`);
+    await new Promise((resolve) => setTimeout(resolve, retryMs));
+    outcomes = await sweep();
+  }
 
   const totalVMs = outcomes.reduce((sum, o) => sum + o.result.vmIds.length, 0);
   const totalOther = outcomes.reduce(
@@ -206,7 +238,7 @@ export async function runCloudCleanup(
     .reduce((sum, o) => sum + o.result.errors.length, 0);
 
   console.log(
-    `\n${cloud} cleanup complete: removed ${totalVMs} VMs, ${totalOther} other resources across ${units.length} ${unitLabel}(s)`,
+    `\n${cloud} cleanup complete: ${verb} ${totalVMs} VMs, ${totalOther} other resources across ${units.length} ${unitLabel}(s)`,
   );
 
   if (allErrors.length > 0) {
@@ -218,6 +250,21 @@ export async function runCloudCleanup(
         `  - [${unit}] ${error.resourceType} ${error.resourceId}: ${error.error}`,
       );
     });
+  }
+
+  if (opts.check && !checkPassed(outcomes)) {
+    const found = outcomes.flatMap((o) => [
+      ...o.result.vmIds.map((id) => `[${o.unit}] vm ${id}`),
+      ...o.result.otherResources.map(
+        ({ type, id }) => `[${o.unit}] ${type} ${id}`,
+      ),
+    ]);
+    const unchecked = outcomes.filter((o) => !o.ranToCompletion).length;
+    console.error(
+      `\n::error::${cloud}: ${found.length} test resource(s) older than the sweep age remain after the sweep; ${unchecked} ${unitLabel}(s) could not be checked`,
+    );
+    found.forEach((line) => console.error(`  - ${line}`));
+    process.exit(1);
   }
 
   process.exit(opts.failOnErrors && survivors > 0 ? 1 : 0);
