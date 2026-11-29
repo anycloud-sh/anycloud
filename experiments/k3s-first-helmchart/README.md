@@ -13,7 +13,7 @@
   measures how often each build loses the chart, to justify the bump.
 - Run: `experiments/k3s-first-helmchart/run.ts` through the
   [Spike workflow](../../.github/workflows/spike.yml), with `arguments`
-  `["run", "--iterations=40"]` and no `cleanup_arguments`: it runs only on
+  `["run", "--iterations=40"]` (`"--load"` added pins each server to one CPU shared with three busy loops) and no `cleanup_arguments`: it runs only on
   the spike runner, and every server stops and its data goes before the next.
 
 ## What it measures

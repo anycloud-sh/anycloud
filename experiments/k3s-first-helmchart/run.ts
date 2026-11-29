@@ -7,11 +7,12 @@
  * notification before an event, and the apiserver's watch cache then drops
  * the event for good. K3s v1.35.10 carries kine v0.16.5, with kine#746's fix.
  *
- * `run [--iterations=N]` (default 40) alternates the two K3s builds, N
+ * `run [--iterations=N] [--load]` (default 40) alternates the two K3s builds, N
  * servers each. Every iteration starts a fresh server with the management
  * VM's disables and no agent, writes ConfigMaps in the background as a boot
  * does, creates the boot's own ingress HelmChart right after readyz, and
- * waits 90 s for its install Job. Nothing leaves the runner; every server is
+ * waits 90 s for its install Job. `--load` pins the server to one CPU that
+ * three busy loops share, so kine's watcher lags as on a busy small VM. Nothing leaves the runner; every server is
  * stopped and its data removed before the next. `summary.json` and
  * `iterations.json` in SPIKE_OUTPUT_DIR hold the counts and each iteration.
  */
@@ -37,6 +38,9 @@ const BUILDS = [
   },
 ] as const;
 const JOB_WAIT_MS = 90_000;
+/** With `--load`, the server shares one CPU with busy loops, as on a busy small VM. */
+const load = process.argv.includes('--load');
+const LOAD_LOOPS = 3;
 const output = process.env.SPIKE_OUTPUT_DIR ?? 'spike-evidence';
 const work = mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), 'k3s-hc-'));
 
@@ -76,6 +80,7 @@ async function iteration(
   const server: ChildProcess = spawn(
     'sudo',
     [
+      ...(load ? ['taskset', '-c', '0'] : []),
       binary,
       'server',
       '--disable-agent',
@@ -192,12 +197,19 @@ async function iteration(
 async function main(): Promise<void> {
   const [phase, ...flags] = process.argv.slice(2);
   if ((phase ?? 'run') !== 'run')
-    throw new Error('Usage: run [--iterations=N]');
+    throw new Error('Usage: run [--iterations=N] [--load]');
   const iterations = Number(
     flags.find((flag) => flag.startsWith('--iterations='))?.split('=')[1] ?? 40,
   );
   mkdirSync(output, { recursive: true });
   const binaries = BUILDS.map((build) => download(build));
+  const loops = load
+    ? Array.from({ length: LOAD_LOOPS }, () =>
+        spawn('taskset', ['-c', '0', 'bash', '-c', 'while :; do :; done'], {
+          stdio: 'ignore',
+        }),
+      )
+    : [];
   const results: Iteration[] = [];
   for (let index = 0; index < iterations * BUILDS.length; index++) {
     const which = index % BUILDS.length;
