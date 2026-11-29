@@ -211,6 +211,24 @@ class AzureVMStatusError extends Error {
   }
 }
 
+/** One step of a VM's launch, logged with its seconds. */
+async function launchStep<T>(
+  id: string,
+  step: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const start = Date.now();
+  try {
+    return await run();
+  } finally {
+    log.info('Azure launch step', {
+      id,
+      step,
+      seconds: (Date.now() - start) / 1000,
+    });
+  }
+}
+
 function isStoppedOrDeallocatedPowerState(value: unknown): boolean {
   if (typeof value !== 'string') return false;
   const normalized = value.toLowerCase().replace(/^powerstate\//, '');
@@ -1236,7 +1254,6 @@ export class Azure {
     } = params;
     const spot = this.spot;
 
-    const vmStartTime = Date.now();
     this.initializeClients();
     // VMs get no identity: same-account Buckets sync with minted container
     // SAS tokens (RFC 0047), so a VM needs only compute and network setup.
@@ -1296,15 +1313,16 @@ export class Azure {
 
     // Get image ID and VNet info in parallel. Community-gallery images have no
     // marketplace image version to list, so imageId is null for them.
-    const prepStartTime = Date.now();
-    const [imageId, vnetInfo] = await Promise.all([
-      isAzureCommunityGalleryImage(baseImageProps)
-        ? Promise.resolve(null)
-        : this.getImageId(baseImageProps),
-      this.getVnetInfo(workloadId),
-    ]);
-    log.info(
-      `[${vmId}] Image + VNet lookup took ${((Date.now() - prepStartTime) / 60000).toFixed(2)}min`,
+    const [imageId, vnetInfo] = await launchStep(
+      vmId,
+      'image and VNet lookup',
+      () =>
+        Promise.all([
+          isAzureCommunityGalleryImage(baseImageProps)
+            ? Promise.resolve(null)
+            : this.getImageId(baseImageProps),
+          this.getVnetInfo(workloadId),
+        ]),
     );
 
     const vmNetwork = await this.upsertVMNetwork(
@@ -1339,10 +1357,12 @@ export class Azure {
     // Azure's pollUntilDone() can hang indefinitely on spot VMs. Instead, we
     // poll VM status ourselves (same pattern as AWS/GCP) via checkVMStatus below.
     try {
-      await this.computeClient.virtualMachines.beginCreateOrUpdate(
-        this.resourceGroup,
-        vmId,
-        vmParameters,
+      await launchStep(vmId, 'VM request', () =>
+        this.computeClient.virtualMachines.beginCreateOrUpdate(
+          this.resourceGroup,
+          vmId,
+          vmParameters,
+        ),
       );
     } catch (error: any) {
       // PropertyChangeNotAllowed = concurrent creation — another attempt is
@@ -1397,15 +1417,11 @@ export class Azure {
       throw error;
     }
 
-    log.info(
-      `[${vmId}] VM creation (Azure API) took ${((Date.now() - ipPollStartTime) / 60000).toFixed(2)}min`,
-    );
-    log.info(
-      `[${vmId}] VM ready polling took ${((Date.now() - ipPollStartTime) / 60000).toFixed(2)}min`,
-    );
-    log.info(
-      `[${vmId}] Total newVM time: ${((Date.now() - vmStartTime) / 60000).toFixed(2)}min`,
-    );
+    log.info('Azure launch step', {
+      id: vmId,
+      step: 'VM running with an IP',
+      seconds: (Date.now() - ipPollStartTime) / 1000,
+    });
     await this.tagOsDisk(vmId, vmParameters.tags);
     const publicIpAddress = result.ip!;
     const privateIpAddress =
@@ -1581,15 +1597,19 @@ export class Azure {
     userId: string,
     resourceScope?: CloudResourceScope,
   ): Promise<undefined> {
-    await this.upsertNetworkSecurityGroup(
-      [],
-      id,
-      version,
-      userId,
-      spec,
-      resourceScope,
+    await launchStep(id, 'NSG', () =>
+      this.upsertNetworkSecurityGroup(
+        [],
+        id,
+        version,
+        userId,
+        spec,
+        resourceScope,
+      ),
     );
-    await this.upsertVNet(id, version, userId, resourceScope);
+    await launchStep(id, 'VNet', () =>
+      this.upsertVNet(id, version, userId, resourceScope),
+    );
     return undefined;
   }
 
@@ -3388,20 +3408,21 @@ export class Azure {
     resourceScope?: CloudResourceScope,
     ingressSpec?: IngressSpec,
   ) {
-    const startTime = Date.now();
     // Create Public IP and get NSG in parallel (NSG should already exist from
     // upsertFirewall / prepareNetwork). Pass the caller's exact ingress intent:
     // a resource-scoped NSG reconciles its rule set here, so re-deriving the
     // default job spec would append a public SSH rule that the prepared NSG
     // never asked for — and renumber it onto an already-used priority.
     const [publicIPInfo, networkSecurityGroupInfo] = await Promise.all([
-      this.upsertPublicIP(
-        vmId,
-        this.resourceGroup,
-        id,
-        version,
-        userId,
-        resourceScope,
+      launchStep(vmId, 'public IP', () =>
+        this.upsertPublicIP(
+          vmId,
+          this.resourceGroup,
+          id,
+          version,
+          userId,
+          resourceScope,
+        ),
       ),
       this.upsertNetworkSecurityGroup(
         ipWhiteList,
@@ -3412,23 +3433,18 @@ export class Azure {
         resourceScope,
       ),
     ]);
-    log.info(
-      `[${vmId}] Public IP + NSG lookup took ${((Date.now() - startTime) / 60000).toFixed(2)}min`,
-    );
     // NIC depends on both Public IP and NSG
-    const nicStartTime = Date.now();
-    const nicInfo = await this.upsertNIC(
-      vmId,
-      subnetInfo,
-      publicIPInfo,
-      networkSecurityGroupInfo,
-      id,
-      version,
-      userId,
-      resourceScope,
-    );
-    log.info(
-      `[${vmId}] NIC creation took ${((Date.now() - nicStartTime) / 60000).toFixed(2)}min`,
+    const nicInfo = await launchStep(vmId, 'NIC', () =>
+      this.upsertNIC(
+        vmId,
+        subnetInfo,
+        publicIPInfo,
+        networkSecurityGroupInfo,
+        id,
+        version,
+        userId,
+        resourceScope,
+      ),
     );
     return {
       publicIPInfo: publicIPInfo,
