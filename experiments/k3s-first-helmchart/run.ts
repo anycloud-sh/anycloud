@@ -205,9 +205,13 @@ async function main(): Promise<void> {
   const binaries = BUILDS.map((build) => download(build));
   const loops = load
     ? Array.from({ length: LOAD_LOOPS }, () =>
-        spawn('taskset', ['-c', '0', 'bash', '-c', 'while :; do :; done'], {
-          stdio: 'ignore',
-        }),
+        spawn(
+          'bash',
+          ['-c', 'exec taskset -c 0 bash -c "while :; do :; done"'],
+          {
+            stdio: 'ignore',
+          },
+        ),
       )
     : [];
   const results: Iteration[] = [];

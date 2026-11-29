@@ -30,7 +30,10 @@ CRD is Established, and waits 90 s for `job/helm-install-anycloud-api-ingress`.
 failure; `iterations.json` has each one, and `lost-*.log` a lost chart's
 server log.
 
-## Promotion and deletion
+## Promotion criteria
 
-Nothing is promoted: the fix is the K3s pin. Delete this directory once the
-pin moves past v1.35.10 or the result is recorded on #57.
+Nothing is promoted: the fix is the K3s pin.
+
+## Deletion criteria
+
+Delete this directory once the result is recorded on #57.
