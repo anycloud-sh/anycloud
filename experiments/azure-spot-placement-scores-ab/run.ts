@@ -292,7 +292,7 @@ async function startApi(arm: Arm): Promise<void> {
     AZURE_DIRECTORY_ID: required('AZURE_TENANT_ID'),
   }).catch((e: unknown) => {
     // cleanup restarts the API on the same database
-    if (!String(e).includes('CREDENTIAL_NAME_EXISTS')) throw e;
+    if (!String(e).includes('already exist')) throw e;
   });
 }
 
