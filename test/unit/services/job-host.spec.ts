@@ -459,7 +459,8 @@ describe('JOB_HOST_DOCKER', () => {
  * stub systemd, Docker and ctr: Docker `version` on store `driverStatus`, and
  * the transfer's and `docker pull`'s exit codes. `resourceDisk` gives the host
  * an Azure resource disk: SCSI, mounted at /mnt (twice the root's size) or
- * never, or a raw local NVMe disk.
+ * never, a local NVMe disk (raw unless `nvmeFormatted`), or both, as on
+ * H100 types.
  */
 function prepare(
   image: string | null,
@@ -469,7 +470,13 @@ function prepare(
     ctr = 0,
     pull = 0,
     transferTimesOut = false,
-    resourceDisk = null as 'mounted' | 'unmounted' | 'nvme' | null,
+    resourceDisk = null as
+      | 'mounted'
+      | 'unmounted'
+      | 'nvme'
+      | 'nvme-and-scsi'
+      | null,
+    nvmeFormatted = false,
   } = {},
 ) {
   const realTimeout = execFileSync('bash', ['-c', 'command -v timeout'], {
@@ -494,11 +501,11 @@ esac`,
       resourceDisk === 'nvme'
         ? `[ -e ${'$'}{0%/bin/*}/mounted ] || exit 1
 case "$*" in *SOURCE*) echo /dev/nvme1n1 ;; *) echo /mnt ;; esac`
-        : resourceDisk === 'mounted'
+        : resourceDisk === 'mounted' || resourceDisk === 'nvme-and-scsi'
           ? 'echo /mnt'
           : '',
     mountpoint: '[ -e "${0%/bin/*}/mounted" ]',
-    blkid: 'exit 2',
+    blkid: `exit ${nvmeFormatted ? 0 : 2}`,
     'mkfs.ext4': '',
     mount: ': > "${0%/bin/*}/mounted"',
     readlink: 'echo "$2"',
@@ -518,8 +525,10 @@ esac`,
   if (resourceDisk) {
     mkdirSync(join(vm.root, 'dev/disk/azure'), { recursive: true });
     mkdirSync(join(vm.root, 'etc/systemd/system'), { recursive: true });
-    if (resourceDisk === 'nvme') {
-      // v6's local disk beside its OS disk, padded as sysfs pads models.
+    if (resourceDisk !== 'nvme')
+      writeFileSync(join(vm.root, 'dev/disk/azure/resource-part1'), '');
+    if (resourceDisk.startsWith('nvme')) {
+      // A local NVMe disk beside the OS disk, padded as sysfs pads models.
       for (const [disk, model] of [
         ['nvme0n1', 'MSFT NVMe Accelerator v1.0'],
         ['nvme1n1', 'Microsoft NVMe Direct Disk'],
@@ -532,7 +541,7 @@ esac`,
           `${model.padEnd(40)}\n`,
         );
       }
-    } else writeFileSync(join(vm.root, 'dev/disk/azure/resource-part1'), '');
+    }
   }
   vm.run(
     script
@@ -627,7 +636,7 @@ describe('the Job host preparation', () => {
     expect(read('pull')).toBe('0');
   });
 
-  it("formats and mounts v6's raw local NVMe disk, binds the stores there, and pulls", () => {
+  it('formats and mounts a raw local NVMe disk, binds the stores there, and pulls', () => {
     const { read, calls, unit } = prepare(IMAGE, { resourceDisk: 'nvme' });
     expect(calls).toContain('mkfs.ext4 -q -F -E nodiscard /dev/nvme1n1');
     expect(calls).toContain('mount /dev/nvme1n1 /mnt');
@@ -639,6 +648,27 @@ describe('the Job host preparation', () => {
     expect(calls.indexOf('systemctl start anycloud-image-store')).toBeLessThan(
       calls.indexOf('systemctl start containerd'),
     );
+    expect(read('pull')).toBe('0');
+  });
+
+  it('mounts a local NVMe disk that already has a filesystem without formatting it', () => {
+    const { read, calls } = prepare(IMAGE, {
+      resourceDisk: 'nvme',
+      nvmeFormatted: true,
+    });
+    expect(calls).toContain('blkid -p /dev/nvme1n1');
+    expect(calls).not.toContain('mkfs');
+    expect(calls).toContain('mount /dev/nvme1n1 /mnt');
+    expect(read('pull')).toBe('0');
+  });
+
+  it('keeps a type with both a SCSI resource disk and local NVMe on the SCSI disk', () => {
+    const { read, calls, unit } = prepare(IMAGE, {
+      resourceDisk: 'nvme-and-scsi',
+    });
+    expect(calls).not.toContain('nvme1n1');
+    expect(calls).not.toContain('mkfs');
+    expect(unit('anycloud-image-store.service')).toBe(true);
     expect(read('pull')).toBe('0');
   });
 

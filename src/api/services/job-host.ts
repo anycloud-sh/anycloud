@@ -32,6 +32,7 @@ import {
 } from './host-runtime/boot-marks.js';
 import { RX_BYTES_FUNCTION } from './host-runtime/pull-timing.js';
 import {
+  AZURE_LOCAL_NVME_MODEL,
   RESOURCE_DISK_PROBE,
   resourceDiskStoreInstallCommand,
 } from './resource-disk-store.js';
@@ -328,7 +329,7 @@ const RESOURCE_DISK_MOUNT_WAIT_SECONDS = 20;
  */
 const STORES_READY = `stores_ready() {
   [ -e /dev/disk/cloud/azure_resource-part1 ] || [ -e /dev/disk/azure/resource-part1 ] ||
-    grep -qs "Microsoft NVMe Direct Disk" /sys/block/nvme*/device/model || return 0
+    grep -qs "${AZURE_LOCAL_NVME_MODEL}" /sys/block/nvme*/device/model || return 0
   m=
   for _ in $(seq ${RESOURCE_DISK_MOUNT_WAIT_SECONDS * 2}); do
     m=$(

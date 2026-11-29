@@ -5,8 +5,8 @@ import { PULL_CONTROL_TIMEOUT_MS } from '../config.js';
 // The Premium_LRS OS disk caps Azure GPU pulls at about 70 MB/s while each
 // pull writes about 21 GB. Azure's local resource disk has no
 // such cap, so on a type that has one the Docker and containerd stores are
-// bind-mounted onto it. v5's is SCSI, which cloud-init mounts at /mnt; v6's
-// and v7's is NVMe, which Azure leaves raw, so LOCAL_NVME_MOUNT formats and
+// bind-mounted onto it. A SCSI one is mounted at /mnt by cloud-init; a type
+// whose only local disk is NVMe gets it raw, so LOCAL_NVME_MOUNT formats and
 // mounts it there. A deallocation or redeploy hands the VM a fresh, empty
 // resource disk; the boot unit below re-creates the store directories there
 // before either daemon starts, and the resumed Job re-pulls its image. Node
@@ -20,18 +20,29 @@ const VM_HOST_STORES = {
 
 const LOCAL_DISK_SCRIPT = '/usr/local/sbin/anycloud-local-disk';
 
+/** The model of Azure's local NVMe disks (`... v2` on newer types). */
+export const AZURE_LOCAL_NVME_MODEL = 'Microsoft NVMe Direct Disk';
+
 /**
  * Formats Azure's first local NVMe disk if it is raw (a new or deallocated
- * VM's is) and mounts it at /mnt; does nothing on a host without one. Azure
- * names it by model: `Microsoft NVMe Direct Disk` on v6, `... v2` on v7.
- * Later local disks on larger sizes stay unused.
+ * VM's is) and mounts it at /mnt. It does nothing on a host with a SCSI
+ * resource disk, which cloud-init mounts at /mnt later in boot, or without a
+ * local NVMe disk, and it leaves a partitioned disk alone. Later local disks
+ * on larger sizes stay unused.
  */
 export const LOCAL_NVME_MOUNT = [
+  'for l in /dev/disk/cloud/azure_resource* /dev/disk/azure/resource*; do',
+  '  [ -e "$l" ] && exit 0',
+  'done',
   'for b in /sys/block/nvme*; do',
-  '  grep -qs "Microsoft NVMe Direct Disk" "$b/device/model" || continue',
+  `  grep -qs "${AZURE_LOCAL_NVME_MODEL}" "$b/device/model" || continue`,
+  '  for p in "$b/${b##*/}"p*; do [ -e "$p" ] && continue 2; done',
   '  mountpoint -q /mnt && exit 0',
   '  dev=/dev/${b##*/}',
-  '  blkid "$dev" >/dev/null || mkfs.ext4 -q -F -E nodiscard "$dev" || exit 1',
+  // 2: no filesystem or partition table; anything else is left alone.
+  '  blkid -p "$dev" >/dev/null 2>&1; rc=$?',
+  '  [ "$rc" = 2 ] && { mkfs.ext4 -q -F -E nodiscard "$dev" || exit 1; }',
+  '  [ "$rc" = 0 ] || [ "$rc" = 2 ] || exit 1',
   '  mkdir -p /mnt && mount "$dev" /mnt',
   '  exit',
   'done',
