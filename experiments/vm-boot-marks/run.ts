@@ -6,8 +6,9 @@
  * runners, and reads the boot marks the branch keeps on each Job's Running
  * event.
  *
- * `run [target...] [--count=N] [--rounds=R] [--baseline]` (default: aws gcp
- * azure cobalt, 5, 1) starts COUNT Jobs per target in each of R rounds. With
+ * `run [target...] [--count=N] [--rounds=R] [--baseline] [--serial]`
+ * (default: aws gcp azure cobalt, 5, 1) starts COUNT Jobs per target in each
+ * of R rounds; `--serial` runs one target at a time, for a small quota. With
  * `--baseline` it also builds the branch with baseline.patch applied (the
  * branch before its cuts) and runs that API beside the branch's, alternating
  * each round's submissions between the two, so both arms meet the same cloud
@@ -629,6 +630,7 @@ async function run(
   count: number,
   rounds: number,
   withBaseline: boolean,
+  serial: boolean,
 ) {
   const arms = withBaseline ? [ARMS.baseline, ARMS.head] : [ARMS.head];
   const inventory = newInventory();
@@ -639,22 +641,26 @@ async function run(
   const jobs: ReturnType<typeof samples> = [];
   const cleanup: unknown[] = [];
   for (let pass = 0; pass < rounds; pass++) {
-    const ids = new Map(arms.map((arm) => [arm, [] as string[]]));
-    for (let index = 0; index < count; index++)
-      // Alternate which arm submits first.
-      for (const target of targets)
-        for (const arm of (index + pass) % 2 ? [...arms].reverse() : arms) {
-          const id = `boot-marks-${target}-${inventory.runId}-${arm.name[0]}${pass}${index}`;
-          // runner-job's `timings` exits 0 at once without a job's state, so
-          // the Job boots exactly as a runner does and then completes.
-          submit(inventory, arm, target, id, IMAGE, ['timings']);
-          ids.get(arm)!.push(id);
-        }
-    for (const [arm, armIds] of ids) {
-      await awaitEnded(arm, armIds);
-      // After cleanup, which ends each VM's billing.
-      cleanup.push(...(await terminateAndAwaitCleanup(arm, armIds)));
-      jobs.push(...samples(arm, armIds));
+    // `--serial` runs one target at a time, alternating which goes first.
+    const order = pass % 2 ? [...targets].reverse() : targets;
+    for (const group of serial ? order.map((t) => [t]) : [targets]) {
+      const ids = new Map(arms.map((arm) => [arm, [] as string[]]));
+      for (let index = 0; index < count; index++)
+        // Alternate which arm submits first.
+        for (const target of group)
+          for (const arm of (index + pass) % 2 ? [...arms].reverse() : arms) {
+            const id = `boot-marks-${target}-${inventory.runId}-${arm.name[0]}${pass}${index}`;
+            // runner-job's `timings` exits 0 at once without a job's state, so
+            // the Job boots exactly as a runner does and then completes.
+            submit(inventory, arm, target, id, IMAGE, ['timings']);
+            ids.get(arm)!.push(id);
+          }
+      for (const [arm, armIds] of ids) {
+        await awaitEnded(arm, armIds);
+        // After cleanup, which ends each VM's billing.
+        cleanup.push(...(await terminateAndAwaitCleanup(arm, armIds)));
+        jobs.push(...samples(arm, armIds));
+      }
     }
   }
   const byTarget = Object.fromEntries(
@@ -813,7 +819,13 @@ if (command === 'run') {
   ) as Target[];
   for (const target of targets)
     if (!(target in TARGETS)) throw new Error(`Unknown target ${target}`);
-  await run(targets, count, rounds, rest.includes('--baseline'));
+  await run(
+    targets,
+    count,
+    rounds,
+    rest.includes('--baseline'),
+    rest.includes('--serial'),
+  );
 } else if (command === 'diagnose') {
   const count = Number(
     rest.find((arg) => arg.startsWith('--count='))?.slice(8) ?? 3,
