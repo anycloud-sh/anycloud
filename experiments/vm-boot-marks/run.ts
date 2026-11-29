@@ -6,8 +6,9 @@
  * runners, and reads the boot marks the branch keeps on each Job's Running
  * event.
  *
- * `run [target...] [--count=N] [--rounds=R] [--baseline]` (default: aws gcp
- * azure cobalt, 5, 1) starts COUNT Jobs per target in each of R rounds. With
+ * `run [target...] [--count=N] [--rounds=R] [--baseline] [--serial]`
+ * (default: aws gcp azure cobalt, 5, 1) starts COUNT Jobs per target in each
+ * of R rounds; `--serial` runs one target at a time, for a small quota. With
  * `--baseline` it also builds the branch with baseline.patch applied (the
  * branch before its cuts) and runs that API beside the branch's, alternating
  * each round's submissions between the two, so both arms meet the same cloud
@@ -83,13 +84,18 @@ type Target =
   | 'ap20'
   | 'ap30'
   | 'cobalt'
-  | 'cp30';
+  | 'cp30'
+  | 'cpc'
+  | 'cpd'
+  | 'cs2'
+  | 'cd2'
+  | 'ads';
 type Provider = 'aws' | 'gcp' | 'azure';
 /**
  * backmesh's 4-vCPU runners (src/runners/classes.ts, runner-jobs.ts): spot on
  * AWS and GCP, as its default class. Azure runs on demand, on the types our
- * subscription has quota for: none for `Dadsv5`, 10 vCPUs of `DSv5` in
- * centralus and 32 of `DPSv6` in eastus2.
+ * subscription has quota for: 10 vCPUs of `DSv5` in centralus, 32 of `DPSv6`
+ * in eastus2 and centralus and 10 of `Dpdsv6` there; `Dadsv5` waits for quota.
  */
 const TARGETS: Record<
   Target,
@@ -178,6 +184,46 @@ const TARGETS: Record<
     regions: 'eastus2',
     options: [],
     diskSizeGb: 1024,
+    env: azureEnv,
+  },
+  // Cobalt without and with a local NVMe temp disk, in centralus: Azure had
+  // no `D4pds_v6` capacity in eastus2 in run 46281482581.
+  cpc: {
+    provider: 'azure',
+    vmTypes: ['Standard_D4ps_v6'],
+    regions: 'centralus',
+    options: [],
+    env: azureEnv,
+  },
+  cpd: {
+    provider: 'azure',
+    vmTypes: ['Standard_D4pds_v6'],
+    regions: 'centralus',
+    options: [],
+    env: azureEnv,
+  },
+  // The same pair at 2 vCPUs on spot, which fits our 3 spot vCPUs one VM
+  // at a time (`--serial`).
+  cs2: {
+    provider: 'azure',
+    vmTypes: ['Standard_D2ps_v6'],
+    regions: 'centralus',
+    options: ['--spot'],
+    env: azureEnv,
+  },
+  cd2: {
+    provider: 'azure',
+    vmTypes: ['Standard_D2pds_v6'],
+    regions: 'centralus',
+    options: ['--spot'],
+    env: azureEnv,
+  },
+  // `azure`'s with a local SCSI temp disk (AMD, where `D4s_v5` is Intel).
+  ads: {
+    provider: 'azure',
+    vmTypes: ['Standard_D4ads_v5'],
+    regions: 'centralus',
+    options: [],
     env: azureEnv,
   },
 };
@@ -431,9 +477,10 @@ function samples(arm: Arm, ids: string[]) {
     region: string | null;
     availability_zone: string | null;
     created_at: number;
+    ended_at: number | null;
   }>(
     arm,
-    `SELECT workload_id, vm_type, region, availability_zone, created_at FROM vms ` +
+    `SELECT workload_id, vm_type, region, availability_zone, created_at, ended_at FROM vms ` +
       `WHERE workload_id IN (${sqlList(ids)}) ORDER BY created_at`,
   );
   return workloads.map((workload) => {
@@ -468,6 +515,11 @@ function samples(arm: Arm, ids: string[]) {
       region: vm?.region ?? null,
       zone: vm?.availability_zone ?? null,
       launchAttempts: attempts.length,
+      // The landed VM's billed seconds, launch request to deletion.
+      vmSeconds:
+        vm?.ended_at == null
+          ? null
+          : round((vm.ended_at - vm.created_at) / 1000),
       marks,
       imagePull: meta('downloading').imagePull ?? null,
       // The API's steps, in seconds after the Job's first event.
@@ -578,6 +630,7 @@ async function run(
   count: number,
   rounds: number,
   withBaseline: boolean,
+  serial: boolean,
 ) {
   const arms = withBaseline ? [ARMS.baseline, ARMS.head] : [ARMS.head];
   const inventory = newInventory();
@@ -588,21 +641,26 @@ async function run(
   const jobs: ReturnType<typeof samples> = [];
   const cleanup: unknown[] = [];
   for (let pass = 0; pass < rounds; pass++) {
-    const ids = new Map(arms.map((arm) => [arm, [] as string[]]));
-    for (let index = 0; index < count; index++)
-      // Alternate which arm submits first.
-      for (const target of targets)
-        for (const arm of (index + pass) % 2 ? [...arms].reverse() : arms) {
-          const id = `boot-marks-${target}-${inventory.runId}-${arm.name[0]}${pass}${index}`;
-          // runner-job's `timings` exits 0 at once without a job's state, so
-          // the Job boots exactly as a runner does and then completes.
-          submit(inventory, arm, target, id, IMAGE, ['timings']);
-          ids.get(arm)!.push(id);
-        }
-    for (const [arm, armIds] of ids) {
-      await awaitEnded(arm, armIds);
-      jobs.push(...samples(arm, armIds));
-      cleanup.push(...(await terminateAndAwaitCleanup(arm, armIds)));
+    // `--serial` runs one target at a time, alternating which goes first.
+    const order = pass % 2 ? [...targets].reverse() : targets;
+    for (const group of serial ? order.map((t) => [t]) : [targets]) {
+      const ids = new Map(arms.map((arm) => [arm, [] as string[]]));
+      for (let index = 0; index < count; index++)
+        // Alternate which arm submits first.
+        for (const target of group)
+          for (const arm of (index + pass) % 2 ? [...arms].reverse() : arms) {
+            const id = `boot-marks-${target}-${inventory.runId}-${arm.name[0]}${pass}${index}`;
+            // runner-job's `timings` exits 0 at once without a job's state, so
+            // the Job boots exactly as a runner does and then completes.
+            submit(inventory, arm, target, id, IMAGE, ['timings']);
+            ids.get(arm)!.push(id);
+          }
+      for (const [arm, armIds] of ids) {
+        await awaitEnded(arm, armIds);
+        // After cleanup, which ends each VM's billing.
+        cleanup.push(...(await terminateAndAwaitCleanup(arm, armIds)));
+        jobs.push(...samples(arm, armIds));
+      }
     }
   }
   const byTarget = Object.fromEntries(
@@ -661,6 +719,10 @@ for f in /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory /proc/1/sche
   echo "== $f"; cat "$f"
 done
 echo "== /proc/diskstats"; grep -E ' (sda|nvme0n1|vda) ' /proc/diskstats
+echo "== disks"; lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,MODEL
+ls -lR /dev/disk/azure /dev/disk/cloud 2>&1
+findmnt /mnt; findmnt /var/lib/containerd; findmnt /var/lib/docker
+systemctl status --no-pager anycloud-image-store.service 2>&1 | head -n 8
 grep ctxt /proc/1/status
 echo "== console writers"; cat /proc/sys/kernel/printk
 systemctl show -p ShowStatus -p LogTarget -p LogLevel
@@ -757,7 +819,13 @@ if (command === 'run') {
   ) as Target[];
   for (const target of targets)
     if (!(target in TARGETS)) throw new Error(`Unknown target ${target}`);
-  await run(targets, count, rounds, rest.includes('--baseline'));
+  await run(
+    targets,
+    count,
+    rounds,
+    rest.includes('--baseline'),
+    rest.includes('--serial'),
+  );
 } else if (command === 'diagnose') {
   const count = Number(
     rest.find((arg) => arg.startsWith('--count='))?.slice(8) ?? 3,
