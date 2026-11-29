@@ -24,11 +24,15 @@ export function runAbortableSetup<T>(
 ): Promise<T> {
   const controller = new AbortController();
   setupAborts.set(workloadId, controller);
-  return setupSignal.run(controller.signal, setup).finally(() => {
+  const work = setupSignal.run(controller.signal, setup);
+  // A side branch, so the caller sees the step's own promise settle.
+  const forget = () => {
     if (setupAborts.get(workloadId) === controller) {
       setupAborts.delete(workloadId);
     }
-  });
+  };
+  void work.then(forget, forget);
+  return work;
 }
 
 /** Stop a setup whose VM is gone, so its in-flight work settles now. */

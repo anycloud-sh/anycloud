@@ -209,8 +209,7 @@ async function teardownForRecovery(
   workloadId: string,
   currentState: WorkloadState,
 ): Promise<void> {
-  // Stop a setup still talking to the gone VM: its in-flight work would hold
-  // the replacement until its SSH timed out.
+  // Stop a setup's SSH to the gone VM, which would hold the replacement.
   if (currentState !== WorkloadState.Running) abortWorkloadSetup(workloadId);
   try {
     const teardown = teardownVMs(cloudConfig, workloadId);
