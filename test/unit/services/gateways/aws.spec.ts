@@ -1345,12 +1345,36 @@ describe('AWS candidate region filter', () => {
       ).resolves.toEqual(candidates);
       expect(scoresSend).toHaveBeenCalledTimes(1);
 
+      // The refusal is remembered: the next spot preflight doesn't ask again.
       resetAwsCandidatePreflightCache();
       scoresSend.mockClear();
       await expect(
-        filterCandidateRegions(aws, candidates, false, 'deploy-2'),
+        filterCandidateRegions(aws, candidates, true, 'deploy-2'),
+      ).resolves.toEqual(candidates);
+      await expect(
+        filterCandidateRegions(aws, candidates, false, 'deploy-3'),
       ).resolves.toEqual(candidates);
       expect(scoresSend).not.toHaveBeenCalled();
+    });
+
+    it('drops a score read that outlasts its deadline and keeps the quota filter', async () => {
+      getZeroQuotaRegionsMock.mockResolvedValue(zeroQuotaResult(['us-west-2']));
+      scoresSend.mockImplementation(
+        (_command, { abortSignal }: { abortSignal: AbortSignal }) =>
+          new Promise((_resolve, reject) =>
+            abortSignal.addEventListener('abort', () =>
+              reject(abortSignal.reason),
+            ),
+          ),
+      );
+      await expect(
+        filterCandidateRegions(
+          new AWS(completeCloudConfig(mockConfig)),
+          candidates,
+          true,
+          'deploy-1',
+        ),
+      ).resolves.toEqual([candidates[0], candidates[2]]);
     });
 
     it('asks for at most 10 regions a request', async () => {

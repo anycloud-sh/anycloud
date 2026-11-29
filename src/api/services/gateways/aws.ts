@@ -275,13 +275,22 @@ interface AwsSpotScores {
  * zones by the last read, and keeps zone order without one.
  */
 const awsSpotScores = new Map<string, AwsSpotScores>();
+/**
+ * When a key's score read last failed. A refusal (no
+ * ec2:GetSpotPlacementScores), throttling, or EC2's cap on new request
+ * configurations repeats within minutes, so the read waits out the TTL.
+ */
+const awsSpotScoreFailures = new Map<string, number>();
 const AWS_SPOT_SCORES_TTL_MS = 5 * 60_000;
+/** A score read that outlasts this is skipped, keeping the order. */
+const AWS_SPOT_SCORES_TIMEOUT_MS = 3_000;
 /** GetSpotPlacementScores scores at most 10 regions per request. */
 const AWS_SPOT_SCORES_MAX_REGIONS = 10;
 
 /** Test-only: forget the process-wide spot placement scores. */
 export function resetAwsSpotScores(): void {
   awsSpotScores.clear();
+  awsSpotScoreFailures.clear();
 }
 
 const awsCandidatePreflightCache =
@@ -3947,6 +3956,18 @@ export class AWS {
       regions.add(candidate.region);
     }
 
+    // Scores are read alongside the quotas under their own short deadline, so
+    // a slow or throttled score read can't cost the snapshot its quota filter.
+    const scoresByVmType = new Map<string, AwsSpotScores>();
+    const scoresRead = spot
+      ? Promise.all(
+          [...enabledRegionsByVmType].map(async ([vmType, regions]) => {
+            const scores = await this.spotScores(vmType, [...regions], signal);
+            if (scores) scoresByVmType.set(vmType, scores);
+          }),
+        )
+      : undefined;
+
     const zeroByVmType = new Map<string, Set<string>>();
     const unknownByVmType = new Map<string, Set<string>>();
     let quotaComplete = true;
@@ -3979,15 +4000,7 @@ export class AWS {
       }),
     );
 
-    const scoresByVmType = new Map<string, AwsSpotScores>();
-    if (spot) {
-      await Promise.all(
-        [...enabledRegionsByVmType].map(async ([vmType, regions]) => {
-          const scores = await this.spotScores(vmType, [...regions], signal);
-          if (scores) scoresByVmType.set(vmType, scores);
-        }),
-      );
-    }
+    await scoresRead;
 
     return {
       enabled,
@@ -4001,8 +4014,8 @@ export class AWS {
   /**
    * The VM type's spot placement scores in these regions, from the cache
    * when it is fresh and covers them. Undefined when EC2 refuses or fails the
-   * read (for example a policy without ec2:GetSpotPlacementScores): the
-   * launch then keeps today's order.
+   * read (for example a policy without ec2:GetSpotPlacementScores) or
+   * failed it within the TTL: the launch then keeps today's order.
    */
   private async spotScores(
     vmType: string,
@@ -4018,6 +4031,8 @@ export class AWS {
     ) {
       return cached;
     }
+    const failedAt = awsSpotScoreFailures.get(key);
+    if (failedAt && Date.now() - failedAt < AWS_SPOT_SCORES_TTL_MS) return;
     const scores: AwsSpotScores = {
       at: Date.now(),
       regions: new Map(regions.map((region) => [region, 0])),
@@ -4028,7 +4043,14 @@ export class AWS {
         region: regions[0],
         maxAttempts: 3,
       });
+      const abortSignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(AWS_SPOT_SCORES_TIMEOUT_MS),
+      ]);
       for (let i = 0; i < regions.length; i += AWS_SPOT_SCORES_MAX_REGIONS) {
+        // AWS documents single-type requests as scoring low for most
+        // families (the P, G, Trn and Inf GPU families excepted), so m and c
+        // scores mostly rank regions against each other, not absolutely.
         const { SpotPlacementScores = [] } = await ec2.send(
           new GetSpotPlacementScoresCommand({
             InstanceTypes: [vmType],
@@ -4037,7 +4059,7 @@ export class AWS {
             RegionNames: regions.slice(i, i + AWS_SPOT_SCORES_MAX_REGIONS),
             MaxResults: 1000,
           }),
-          { abortSignal: signal },
+          { abortSignal },
         );
         for (const {
           Region,
@@ -4053,6 +4075,7 @@ export class AWS {
         }
       }
     } catch (error) {
+      if (!signal.aborted) awsSpotScoreFailures.set(key, Date.now());
       log.warn('Failed to read AWS spot placement scores; keeping order', {
         vmType,
         error: errorMessage(error),

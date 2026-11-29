@@ -140,8 +140,10 @@ explicit constraint. Pinning prevents regional failover.
 
 An AWS spot Job tries an option's regions, and in a
 [VM Job's network](/platform/jobs#vm-job-network) its zones, in order of
-EC2's spot placement score, best first, so it usually lands on the first try.
-Without `ec2:GetSpotPlacementScores` it keeps the catalog's order.
+EC2's spot placement score, best first, then by price, so it usually lands on
+the first try. Spot regions used to be tried cheapest first, so a spot VM can
+now land in a slightly pricier region that has capacity. Without
+`ec2:GetSpotPlacementScores` it keeps the cheapest-first order.
 
 When a provider returns a capacity or quota error for an unpinned region,
 Anycloud temporarily blocks that `(cloud, VM type, region)` target and tries
