@@ -80,6 +80,27 @@ jobs:
         if: always() && steps.install.outcome == 'success'
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx "ci/cleanup/${{ matrix.cloud }}.ts" --check
 
+      # Only CI and spikes use the Lambda account, so any instance older than a
+      # day of CI could need is a leak, whatever stamped it (or nothing did).
+      # Unstamped e2e VMs from before #79 ran for two weeks unseen. It reports;
+      # deleting stays with a maintainer.
+      - name: Fail on any Lambda instance older than 6 hours
+        if: always() && matrix.cloud == 'lambda' && steps.install.outcome == 'success'
+        run: |
+          old=$(curl -fsS -u "$LAMBDA_API_KEY:" https://cloud.lambda.ai/api/v1/instances |
+            jq -r --argjson now "$(date +%s)" '.data[]
+              | select(.status != "terminated" and .status != "terminating")
+              | ((.name // "" | split("|")) as $p
+                 | (if $p[0] == "ac" then ($p[2] | tonumber?) else empty end)
+                   // (.first_healthy // empty | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) as $created
+              | select($now - $created > 6 * 3600)
+              | "\(.id) \(.name // "") \(.region.name) \(.instance_type.name) \(($now - $created) / 3600 | floor)h"')
+          if [ -n "$old" ]; then
+            echo "::error::Lambda instances older than 6 hours:"
+            echo "$old"
+            exit 1
+          fi
+
   # Slack hears when the sweep starts failing, not every hour it stays red.
   newly-failing:
     needs: sweep
@@ -108,6 +129,6 @@ jobs:
     uses: ./.github/workflows/notify-slack.yml
     with:
       message: >-
-        CI Resource Sweep found test resources older than the sweep age: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        CI Resource Sweep found leaked resources (test resources older than the sweep age, or a Lambda instance older than 6 hours): ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets:
       SLACK_CI_WEBHOOK_URL: ${{ secrets.SLACK_CI_WEBHOOK_URL }}

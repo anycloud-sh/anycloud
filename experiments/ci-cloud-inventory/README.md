@@ -1,12 +1,38 @@
 # CI cloud inventory
 
-Read-only list of every live EC2 instance in CI's AWS account, across all
-enabled regions, with its anycloud tags and age. It changes nothing.
+Lists every live EC2 instance in CI's AWS account, across all enabled regions,
+with its anycloud tags and age. With no arguments it changes nothing.
+`terminate <region>:<instance-id> ...` terminates exactly the named instances.
+It first re-reads each one and refuses the whole batch if any is not an e2e test
+VM (a `d-j-` or `d-svup-` name tagged `anycloud_user=local`). The account also
+runs the Orca machine and backmesh, so nothing is selected by pattern.
 
-It was written on 2026-12-07 after five leaked Lambda A10s and six leaked GCP
-Job VMs were found running for days. Both leaks came from e2e runs from before
-the hourly sweep could recognize test resources (#79). This run checks whether
-AWS has the same leftovers.
+Run it through `spike.yml` with experiment `ci-cloud-inventory`. The inventory
+report is `aws-inventory.json` in the run's evidence artifact.
 
-Run it through `spike.yml` with experiment `ci-cloud-inventory` and no
-arguments. The report is `aws-inventory.json` in the run's evidence artifact.
+## Result (2026-12-07)
+
+On 2026-12-07, Lambda's account had five A10s that e2e runs leaked on Nov 23 and
+Nov 28, about $155/day. GCP's CI project had six leaked Job VMs from Nov 7 to
+Nov 28. Their teardown never ran: one run was cancelled, and in another the
+runners were shut down mid-test. The hourly sweep could not see them because e2e
+APIs only began stamping the test identity in #79 (Nov 29). Both sets were
+deleted by hand.
+
+[Run 47870006564](https://github.com/anycloud-sh/anycloud/actions/runs/47870006564)
+found 30 live instances in AWS across 17 regions:
+
+- 25 leaked e2e VMs (`d-j-*`, `d-svup-*`, `anycloud_user=local`, no test
+  stamp) in us-east-1, us-east-2 and us-west-2, about $55/day. All were built
+  by anycloud 0.1.74 to 0.1.84, so they predate #79 too. Some launch times read
+  Dec 3 because spot VMs that stop and restart get a new EC2 launch time.
+- The Orca machine (`orca-aws-2`), backmesh's cluster node, and backmesh's
+  runners (`bml-*`, `bmxusdj-*`), which are not CI's.
+
+[Run 47871515077](https://github.com/anycloud-sh/anycloud/actions/runs/47871515077)
+terminated the 25.
+
+No leaked resource found on any cloud was created after #79. Because the AWS
+account also holds the Orca machine and backmesh, an alarm on any old instance
+only works for Lambda, whose account only CI and spikes use. The CI Resource
+Sweep now runs that alarm for Lambda.
