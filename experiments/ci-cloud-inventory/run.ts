@@ -1,7 +1,12 @@
 #!/usr/bin/env tsx
 /**
- * Read-only inventory of every live VM in CI's AWS account, across all enabled
- * regions, with its anycloud tags and age. It changes nothing.
+ * Inventory of every live VM in CI's AWS account, across all enabled regions,
+ * with its anycloud tags and age. With no arguments it changes nothing.
+ *
+ * `terminate <region>:<instance-id> ...` terminates exactly those instances,
+ * after re-reading each one and refusing any that is not an e2e test VM: a
+ * `d-j-` or `d-svup-` name, tagged `anycloud_user=local`. The account also
+ * runs the Orca machine and backmesh, so nothing is selected by pattern.
  *
  * Usage (through spike.yml): yarn tsx experiments/ci-cloud-inventory/run.ts
  */
@@ -24,6 +29,52 @@ function aws(args: string[]): any {
   return JSON.parse(
     execFileSync('aws', [...args, '--output', 'json'], { encoding: 'utf8' }),
   );
+}
+
+const [mode, ...targets] = process.argv.slice(2);
+if (mode === 'terminate') {
+  const refused: string[] = [];
+  const byRegion = new Map<string, string[]>();
+  for (const target of targets) {
+    const [region, id] = target.split(':');
+    const instance = aws([
+      'ec2',
+      'describe-instances',
+      '--region',
+      region,
+      '--instance-ids',
+      id,
+    ]).Reservations[0].Instances[0];
+    const tags: Record<string, string> = Object.fromEntries(
+      (instance.Tags ?? []).map((t: { Key: string; Value: string }) => [
+        t.Key,
+        t.Value,
+      ]),
+    );
+    if (
+      !/^d-(j|svup)-/.test(tags.Name ?? '') ||
+      tags.anycloud_user !== 'local'
+    ) {
+      refused.push(`${target} ${tags.Name ?? ''}`);
+      continue;
+    }
+    byRegion.set(region, [...(byRegion.get(region) ?? []), id]);
+  }
+  if (refused.length)
+    throw new Error(`Not e2e test VMs: ${refused.join(', ')}`);
+  for (const [region, ids] of byRegion) {
+    const result = aws([
+      'ec2',
+      'terminate-instances',
+      '--region',
+      region,
+      '--instance-ids',
+      ...ids,
+    ]);
+    for (const change of result.TerminatingInstances)
+      console.log(`${region} ${change.InstanceId} ${change.CurrentState.Name}`);
+  }
+  process.exit(0);
 }
 
 const regions: string[] = aws([
