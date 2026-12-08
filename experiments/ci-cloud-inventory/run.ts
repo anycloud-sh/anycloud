@@ -73,8 +73,8 @@ if (mode === 'azure') {
   };
   if (targets[0] === 'delete') {
     // Exact `<resource-group>/<vm-name>` pairs only. Refuse the whole batch
-    // unless each is an e2e (`d-j-`) or managed-cluster (`c-manage-`) VM that
-    // anycloud tagged, so the subscription's other workloads are never touched.
+    // unless each carries a test API's owner-API stamp, so the subscription's
+    // other workloads are never touched.
     const plans = targets.slice(1).map((target) => {
       const [group, name] = target.split('/');
       const vm = az(['vm', 'show', '--resource-group', group, '--name', name]);

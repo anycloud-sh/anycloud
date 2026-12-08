@@ -80,8 +80,8 @@ jobs:
         if: always() && steps.install.outcome == 'success'
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx "ci/cleanup/${{ matrix.cloud }}.ts" --check
 
-      # Only CI and spikes use the Lambda account, so any instance older than a
-      # day of CI could need is a leak, whatever stamped it (or nothing did).
+      # Only CI and spikes use the Lambda account, so any instance older than 6
+      # hours is a leak, whatever stamped it (or nothing did).
       # Unstamped e2e VMs from before #79 ran for two weeks unseen. It reports;
       # deleting stays with a maintainer.
       - name: Fail on any Lambda instance older than 6 hours
