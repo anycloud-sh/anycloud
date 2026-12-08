@@ -111,6 +111,11 @@ concurrency:
 permissions:
   contents: read
 
+# A test API names this run in its identity, so the post-cleanup jobs reclaim
+# exactly this run's resources however young (ci/cleanup/policy.ts).
+env:
+  ANYCLOUD_TEST_RUN_ID: ${{ github.run_id }}
+
 jobs:
   e2e-gpu-serve-vitest:
     name: e2e-gpu-serve-vitest / ${{ matrix.provider }}
@@ -470,7 +475,7 @@ jobs:
           retention-days: 3
 
   post-cleanup-aws:
-    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-2vcpu' }}
+    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-od-4vcpu' }}
     environment: cloud-e2e
     needs: [e2e-gpu-serve-vitest, e2e-mace-vitest, e2e-disk-tier-vitest]
     if: >-
@@ -493,8 +498,12 @@ jobs:
       - name: Sweep remaining AWS resources
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/aws.ts
 
+      - name: Sweep this run's test resources
+        if: always()
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/aws.ts --run-id ${{ github.run_id }}
+
   post-cleanup-azure:
-    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-2vcpu' }}
+    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-od-4vcpu' }}
     environment: cloud-e2e
     needs: [e2e-gpu-serve-vitest, e2e-mace-vitest, e2e-disk-tier-vitest]
     if: >-
@@ -521,8 +530,12 @@ jobs:
       - name: Sweep remaining Azure resources
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/azure.ts
 
+      - name: Sweep this run's test resources
+        if: always()
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/azure.ts --run-id ${{ github.run_id }}
+
   post-cleanup-gcp:
-    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-2vcpu' }}
+    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-od-4vcpu' }}
     environment: cloud-e2e
     needs: [e2e-gpu-serve-vitest, e2e-mace-vitest, e2e-disk-tier-vitest]
     if: >-
@@ -552,8 +565,12 @@ jobs:
       - name: Sweep remaining GCP resources
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/gcp.ts
 
+      - name: Sweep this run's test resources
+        if: always()
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/gcp.ts --run-id ${{ github.run_id }}
+
   post-cleanup-lambda:
-    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-2vcpu' }}
+    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-od-4vcpu' }}
     environment: cloud-e2e
     needs: [e2e-gpu-serve-vitest, e2e-mace-vitest, e2e-disk-tier-vitest]
     if: >-
@@ -577,6 +594,10 @@ jobs:
       - run: yarn build
       - name: Sweep remaining Lambda resources
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/lambda.ts
+
+      - name: Sweep this run's test resources
+        if: always()
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/lambda.ts --run-id ${{ github.run_id }}
 
   service-native-audit:
     if: ${{ !inputs.azure_ghcr_probe_only && inputs.service_cleanup_audit != '' }}

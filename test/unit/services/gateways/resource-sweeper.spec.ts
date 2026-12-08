@@ -21,6 +21,7 @@ import {
   CI_RESOURCE_SWEEP_MIN_AGE_MS,
   CI_RESOURCE_SWEEP_POLICY,
   CI_TEST_API_SWEEP_POLICY,
+  ciRunSweepPolicy,
 } from '../../../../ci/cleanup/policy';
 
 const POLICY: ResourceSweepPolicy = {
@@ -124,6 +125,38 @@ describe('isResourceSweepCandidate', () => {
         sweeps({ ...realApi, createdAt: old, endedAt: String(recent) }),
       ).toBe(false);
     }
+  });
+
+  // A spot runner reclaimed mid-test skips teardown; its run's post-cleanup
+  // takes what that run's APIs stamped at once, and nothing of another run's.
+  it("reclaims a run's test API resources at any age, and only that run's", () => {
+    const policy = ciRunSweepPolicy('45721606390');
+    const runPrefix = `${TEST_API_IDENTITY_PREFIX}a53858f6`;
+    const owned = (ownerApi?: string) =>
+      sweepOwner({
+        anycloud_deployment: 'e2e-job',
+        anycloud_user: ownerApi && sanitizeGCPLabel(localOwnerId(ownerApi)),
+        anycloud_owner_api: ownerApi,
+      });
+    const justNow = Date.now() - 1_000;
+    const old = Date.now() - CI_RESOURCE_SWEEP_MIN_AGE_MS - 1_000;
+    const sweeps = (candidate: object) =>
+      isResourceSweepCandidate(candidate, policy);
+
+    expect(
+      sweeps({ ...owned(`${runPrefix}01234567`), createdAt: justNow }),
+    ).toBe(true);
+    for (const other of [
+      `${TEST_API_IDENTITY_PREFIX}a53858f701234567`,
+      `${TEST_API_IDENTITY_PREFIX}0123456789abcdef`,
+      '0123456789abcdef0123456789abcdef',
+    ]) {
+      expect(sweeps({ ...owned(other), createdAt: old })).toBe(false);
+    }
+    expect(sweeps({ ...owned(), createdAt: old })).toBe(false);
+    expect(
+      sweeps({ userId: TEST_USERNAMES[0], createdAt: old, endedAt: '1' }),
+    ).toBe(false);
   });
 
   // The hourly sweep runs with no test beside it to prove what is CI's.

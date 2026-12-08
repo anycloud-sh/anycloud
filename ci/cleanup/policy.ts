@@ -1,4 +1,7 @@
-import { TEST_API_IDENTITY_PREFIX } from '../../src/api/services/api-identity.js';
+import {
+  TEST_API_IDENTITY_PREFIX,
+  testRunIdentityPrefix,
+} from '../../src/api/services/api-identity.js';
 import type { ResourceSweepPolicy } from '../../src/api/services/gateways/resource-sweeper';
 import {
   TEST_USER_ID,
@@ -35,14 +38,37 @@ export const CI_TEST_API_SWEEP_POLICY = {
 } satisfies ResourceSweepPolicy;
 
 /**
+ * One CI run's post-cleanup: exactly what that run's test APIs stamped, at any
+ * age, so a test whose runner died leaves nothing past the end of its run.
+ */
+export function ciRunSweepPolicy(runId: string): ResourceSweepPolicy {
+  return {
+    reclaimableUserIds: [],
+    reclaimableOwnerApiPrefix: testRunIdentityPrefix(runId),
+    includeUnowned: false,
+    minAgeMs: 0,
+    reclaimMarkedEnded: true,
+  };
+}
+
+/**
  * How a cleanup script runs. `--test-apis-only` sweeps with the hourly policy
  * and skips the scripts' extra passes; `--check` also makes the sweep a dry
- * run that fails on anything it would reclaim.
+ * run that fails on anything it would reclaim; `--run-id <id>` sweeps only
+ * that run's resources and also skips the extra passes.
  */
 const check = process.argv.includes('--check');
-const testApisOnly = check || process.argv.includes('--test-apis-only');
+const runIdIndex = process.argv.indexOf('--run-id');
+const runPolicy =
+  runIdIndex === -1
+    ? undefined
+    : ciRunSweepPolicy(process.argv[runIdIndex + 1] ?? '');
+const testApisOnly =
+  check || !!runPolicy || process.argv.includes('--test-apis-only');
 export const CI_CLEANUP = {
   check,
   testApisOnly,
-  policy: testApisOnly ? CI_TEST_API_SWEEP_POLICY : CI_RESOURCE_SWEEP_POLICY,
+  policy:
+    runPolicy ??
+    (testApisOnly ? CI_TEST_API_SWEEP_POLICY : CI_RESOURCE_SWEEP_POLICY),
 };

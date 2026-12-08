@@ -2791,6 +2791,14 @@ describe('Lambda fetch-backed behaviour', () => {
         return jsonResponse({ data: {} });
       });
 
+      // A run's age-free sweep can't tell a launch's not-yet-attached ruleset.
+      await makeLambda()
+        .sweeper()
+        .sweepResources({
+          policy: { ...TEST_RESOURCE_SWEEP_OPTIONS.policy, minAgeMs: 0 },
+        });
+      expect(deleted).toEqual([]);
+
       const result = await sweepLambda();
 
       expect(deleted).toEqual(['fw-old']);

@@ -267,15 +267,16 @@ runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-
 backmesh runs one job per ephemeral runner. Jobs run on `backmesh-ubuntu-2404-4vcpu` (4 vCPU,
 15.5 GiB) unless they need another size:
 
-- `backmesh-ubuntu-2404-2vcpu`: Slack notifications, artifact cleanup, the E2E post-cleanups,
-  the GPU service-native audit, the Lambda boot failover's cleanup audit, the
+- `backmesh-ubuntu-2404-2vcpu`: Slack notifications, artifact cleanup, the
+  GPU service-native audit, the Lambda boot failover's cleanup audit, the
   managed GPU recovery's Azure readback, Mutant Survivors' comment and the
   agent workflows' bookkeeping jobs.
 - `backmesh-ubuntu-2404-8vcpu`: the claim burst and the deps base build.
 - `backmesh-ubuntu-2404-od-4vcpu`, on demand: the multi-hour dispatch jobs (API Performance
   compare, Mutant Parity, E2E Cluster Tests, the Lambda boot failover trials,
   managed GPU recovery and cloud nukes), where a spot reclaim would cost more
-  than on demand.
+  than on demand, and the E2E post-cleanups, a run's last chance to reclaim
+  what its tests left.
 - `backmesh-ubuntu-2404-od-8vcpu`, on demand: the K3s local clusters, which run 46–54 minutes on
   the release path.
 - `backmesh-ubuntu-2404-kvm-4vcpu`, with `/dev/kvm`: Local SmolVM.

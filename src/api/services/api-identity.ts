@@ -35,6 +35,31 @@ export interface ApiBindingResult {
   newlyBound: boolean;
 }
 
+/**
+ * The identity prefix every test API of one CI run shares: the test prefix and
+ * the run id's low 32 bits in hex. Each API still adds its own random suffix,
+ * since an API takes resources stamped with its identity as its own.
+ */
+export function testRunIdentityPrefix(runId: string): string {
+  if (!/^\d+$/.test(runId) || !Number.isSafeInteger(Number(runId))) {
+    throw new Error(`Not a GitHub run id: ${JSON.stringify(runId)}`);
+  }
+  const tag = (Number(runId) % 2 ** 32).toString(16).padStart(8, '0');
+  return `${TEST_API_IDENTITY_PREFIX}${tag}`;
+}
+
+/**
+ * CI's E2E workflows set ANYCLOUD_TEST_RUN_ID to their GitHub run id, so each
+ * test API's identity names its run and the run's own post-cleanup can reclaim
+ * exactly what its APIs left, at any age.
+ */
+function mintTestApiIdentity(): string {
+  const runId = process.env.ANYCLOUD_TEST_RUN_ID;
+  return runId
+    ? `${testRunIdentityPrefix(runId)}${randomBytes(4).toString('hex')}`
+    : `${TEST_API_IDENTITY_PREFIX}${randomBytes(8).toString('hex')}`;
+}
+
 function formatApiIdentityStamp(identity: string): string {
   return `${API_IDENTITY_SCHEME}:${identity}`;
 }
@@ -111,7 +136,7 @@ export async function bindDatabaseApiIdentity(
         const minted =
           expected ??
           (process.env.IS_TEST === 'true'
-            ? `${TEST_API_IDENTITY_PREFIX}${randomBytes(8).toString('hex')}`
+            ? mintTestApiIdentity()
             : randomBytes(16).toString('hex'));
         tx.query('INSERT INTO _metadata (key, value) VALUES (?, ?)', [
           API_IDENTITY_METADATA_KEY,

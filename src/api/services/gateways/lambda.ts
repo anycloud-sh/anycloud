@@ -1455,6 +1455,9 @@ export class Lambda {
       }
     }
 
+    // Rulesets name no owner, so an age-free sweep leaves them alone: a young
+    // detached one may belong to a launch that has not attached it yet.
+    if (options.policy.minAgeMs <= 0) return result;
     const activeForRulesets = new Set(activeInstanceIds);
     for (const id of result.vmIds) activeForRulesets.delete(id);
     await this.sweepDetachedFirewallRulesets(
