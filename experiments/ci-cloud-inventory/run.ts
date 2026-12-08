@@ -207,6 +207,28 @@ const regions: string[] = aws([
   'us-east-1',
 ]).Regions.map((r: { RegionName: string }) => r.RegionName);
 
+if (mode === 'delete-buckets') {
+  // Exact names only, each refused unless it is named like an e2e Job's
+  // bucket, so backmesh's and other buckets in this account stay.
+  const pattern =
+    /^(j-input-d-j-|j-output-d-j-|d-j-|d-svup-|ckpt-d-j-|anycloud-tok2?-)/;
+  const refused = targets.filter((name) => !pattern.test(name));
+  if (refused.length)
+    throw new Error(`Not e2e test buckets: ${refused.join(', ')}`);
+  for (const name of targets) {
+    const region =
+      aws(['s3api', 'get-bucket-location', '--bucket', name])
+        .LocationConstraint ?? 'us-east-1';
+    execFileSync(
+      'aws',
+      ['s3', 'rb', `s3://${name}`, '--force', '--region', region],
+      { stdio: ['ignore', 'ignore', 'inherit'] },
+    );
+    console.log(`deleted bucket ${name}`);
+  }
+  process.exit(0);
+}
+
 if (mode === 'resources') {
   // Read-only: unattached EBS volumes, unassociated Elastic IPs and S3
   // buckets, each with its anycloud tags.
