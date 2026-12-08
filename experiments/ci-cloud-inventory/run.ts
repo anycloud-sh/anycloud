@@ -8,6 +8,10 @@
  * `d-j-` or `d-svup-` name, tagged `anycloud_user=local`. The account also
  * runs the Orca machine and backmesh, so nothing is selected by pattern.
  *
+ * `azure` lists the anycloud-tagged VMs in cloud-e2e's Azure subscription;
+ * `azure delete <resource-group>/<vm> ...` deletes exactly those VMs with
+ * their disks, network interfaces and public IPs, under the same refusal.
+ *
  * Usage (through spike.yml): yarn tsx experiments/ci-cloud-inventory/run.ts
  */
 import { execFileSync } from 'node:child_process';
@@ -51,6 +55,64 @@ if (mode === 'azure') {
     ],
     { stdio: 'inherit' },
   );
+  const subscription = process.env.AZURE_SUBSCRIPTION_ID ?? '';
+  const az = (args: string[]): any => {
+    const out = execFileSync(
+      'az',
+      [...args, '--subscription', subscription, '--output', 'json'],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    );
+    return out.trim() ? JSON.parse(out) : null;
+  };
+  if (targets[0] === 'delete') {
+    // Exact `<resource-group>/<vm-name>` pairs only. Refuse the whole batch
+    // unless each is an e2e (`d-j-`) or managed-cluster (`c-manage-`) VM that
+    // anycloud tagged, so the subscription's other workloads are never touched.
+    const plans = targets.slice(1).map((target) => {
+      const [group, name] = target.split('/');
+      const vm = az(['vm', 'show', '--resource-group', group, '--name', name]);
+      const user = vm.tags?.anycloud_user;
+      if (!/^(d-j-|c-manage-)/.test(vm.name) || !user) {
+        throw new Error(`Not a leaked anycloud test VM: ${target}`);
+      }
+      const nics: string[] = vm.networkProfile.networkInterfaces.map(
+        (nic: { id: string }) => nic.id,
+      );
+      const publicIps: string[] = nics.flatMap((id) =>
+        az(['network', 'nic', 'show', '--ids', id]).ipConfigurations.flatMap(
+          (ip: { publicIPAddress?: { id: string } }) =>
+            ip.publicIPAddress ? [ip.publicIPAddress.id] : [],
+        ),
+      );
+      const disks: string[] = [
+        vm.storageProfile.osDisk.managedDisk.id,
+        ...vm.storageProfile.dataDisks.map(
+          (disk: { managedDisk: { id: string } }) => disk.managedDisk.id,
+        ),
+      ];
+      return {
+        target,
+        id: vm.id,
+        dependents: [...nics, ...publicIps, ...disks],
+      };
+    });
+    for (const plan of plans) {
+      az(['vm', 'delete', '--ids', plan.id, '--yes']);
+      for (const id of plan.dependents) {
+        // A resource created with deleteOption=Delete went with its VM.
+        try {
+          az(['resource', 'delete', '--ids', id]);
+        } catch (error) {
+          if (!/ResourceNotFound|NotFound/.test((error as Error).message))
+            throw error;
+        }
+      }
+      console.log(
+        `deleted ${plan.target} and ${plan.dependents.length} dependents`,
+      );
+    }
+    process.exit(0);
+  }
   const vms: any[] = JSON.parse(
     execFileSync(
       'az',
