@@ -32,6 +32,66 @@ function aws(args: string[]): any {
 }
 
 const [mode, ...targets] = process.argv.slice(2);
+if (mode === 'azure') {
+  // cloud-e2e's default Azure subscription is shared with another
+  // organization, and this log is public: print only VMs anycloud tagged.
+  execFileSync(
+    'az',
+    [
+      'login',
+      '--service-principal',
+      '--username',
+      process.env.AZURE_CLIENT_ID ?? '',
+      '--password',
+      process.env.AZURE_CLIENT_SECRET ?? '',
+      '--tenant',
+      process.env.AZURE_TENANT_ID ?? '',
+      '--output',
+      'none',
+    ],
+    { stdio: 'inherit' },
+  );
+  const vms: any[] = JSON.parse(
+    execFileSync(
+      'az',
+      [
+        'vm',
+        'list',
+        '--subscription',
+        process.env.AZURE_SUBSCRIPTION_ID ?? '',
+        '--show-details',
+        '--output',
+        'json',
+      ],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    ),
+  );
+  const ours = vms.filter((vm) =>
+    Object.keys(vm.tags ?? {}).some((key) => key.startsWith('anycloud')),
+  );
+  console.log(
+    `Azure: ${vms.length} VMs, ${ours.length} tagged by anycloud, ${vms.length - ours.length} others not shown`,
+  );
+  for (const vm of ours) {
+    const tags = Object.fromEntries(
+      Object.entries(vm.tags as Record<string, string>).filter(([key]) =>
+        key.startsWith('anycloud'),
+      ),
+    );
+    console.log(
+      [
+        vm.location,
+        vm.resourceGroup,
+        vm.name,
+        vm.hardwareProfile?.vmSize,
+        vm.powerState,
+        vm.timeCreated,
+        JSON.stringify(tags),
+      ].join(' | '),
+    );
+  }
+  process.exit(0);
+}
 if (mode === 'terminate') {
   const refused: string[] = [];
   const byRegion = new Map<string, string[]>();
