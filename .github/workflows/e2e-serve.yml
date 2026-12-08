@@ -20,6 +20,11 @@ concurrency:
 permissions:
   contents: read
 
+# A test API names this run in its identity, so the post-cleanup jobs reclaim
+# exactly this run's resources however young (ci/cleanup/policy.ts).
+env:
+  ANYCLOUD_TEST_RUN_ID: ${{ github.run_id }}
+
 jobs:
   # Class 1 — workload-on-remote. `anycloud service <user-image>` deploys a user
   # container to the VM; our API stays local (built from the checkout, run via
@@ -111,7 +116,7 @@ jobs:
           retention-days: 3
 
   post-cleanup-aws:
-    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-2vcpu' }}
+    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-od-4vcpu' }}
     environment: cloud-e2e
     needs: [e2e-serve-vitest]
     if: always() && !cancelled()
@@ -142,8 +147,12 @@ jobs:
       - name: Run post-test cleanup
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/aws.ts
 
+      - name: Sweep this run's test resources
+        if: always()
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/aws.ts --run-id ${{ github.run_id }}
+
   post-cleanup-azure:
-    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-2vcpu' }}
+    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-od-4vcpu' }}
     environment: cloud-e2e
     needs: [e2e-serve-vitest]
     if: always() && !cancelled()
@@ -180,8 +189,12 @@ jobs:
       - name: Run post-test cleanup
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/azure.ts
 
+      - name: Sweep this run's test resources
+        if: always()
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/azure.ts --run-id ${{ github.run_id }}
+
   post-cleanup-gcp:
-    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-2vcpu' }}
+    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-od-4vcpu' }}
     environment: cloud-e2e
     needs: [e2e-serve-vitest]
     if: always() && !cancelled()
@@ -217,8 +230,12 @@ jobs:
       - name: Run post-test cleanup
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/gcp.ts
 
+      - name: Sweep this run's test resources
+        if: always()
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/gcp.ts --run-id ${{ github.run_id }}
+
   post-cleanup-lambda:
-    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-2vcpu' }}
+    runs-on: ${{ vars.CI_BACKEND == 'hosted' && 'ubuntu-latest' || 'backmesh-ubuntu-2404-od-4vcpu' }}
     environment: cloud-e2e
     needs: [e2e-serve-vitest]
     if: always() && !cancelled()
@@ -247,3 +264,7 @@ jobs:
 
       - name: Run post-test cleanup
         run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/lambda.ts
+
+      - name: Sweep this run's test resources
+        if: always()
+        run: CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/lambda.ts --run-id ${{ github.run_id }}

@@ -141,8 +141,9 @@ const environmentAccessOptions = {
     {
       // Provider unit tests need a deterministic marker before the server
       // composition root binds persistence; production still fails closed.
+      // A test API names its CI run in the identity it mints.
       file: 'src/api/services/api-identity.ts',
-      variables: ['IS_TEST'],
+      variables: ['IS_TEST', 'ANYCLOUD_TEST_RUN_ID'],
     },
     {
       file: 'src/api/composition.ts',

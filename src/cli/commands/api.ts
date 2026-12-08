@@ -868,6 +868,9 @@ function createStartCommand(): Command {
         '-e',
         `${API_NOTIFICATION_LABEL_ENV}=${apiLabel}`,
         ...(process.env.IS_TEST === 'true' ? ['-e', 'IS_TEST=true'] : []),
+        ...(process.env.IS_TEST === 'true' && process.env.ANYCLOUD_TEST_RUN_ID
+          ? ['-e', `ANYCLOUD_TEST_RUN_ID=${process.env.ANYCLOUD_TEST_RUN_ID}`]
+          : []),
         ...(process.env.IS_TEST === 'true' &&
         process.env.ANYCLOUD_E2E_GHCR_AUTH === 'true'
           ? ['-e', 'ANYCLOUD_E2E_GHCR_AUTH=true']

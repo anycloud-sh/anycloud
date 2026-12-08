@@ -1,7 +1,7 @@
 name: CI Resource Sweep
 
-# A test whose runner is lost or whose run is cancelled never tears down, and a
-# run's own post-cleanup reclaims only test resources older than the sweep age
+# A test whose run is cancelled never tears down, and a run's own post-cleanup
+# reclaims only that run's test resources and those older than the sweep age
 # (ci/cleanup/policy.ts). This sweeps every cloud each hour so such a leak lives
 # at most one sweep past that age, then fails when a test resource older than
 # it is still there, and tells Slack when it starts failing.

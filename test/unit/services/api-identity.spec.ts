@@ -12,6 +12,7 @@ import {
   resetApiIdentityForTest,
   resolveApiIdentity,
   TEST_API_IDENTITY_PREFIX,
+  testRunIdentityPrefix,
 } from '../../../src/api/services/api-identity.js';
 import { ApiOwnershipStore } from '../../../src/api/services/api-ownership-store.js';
 import { createDatabase } from '../../../src/api/services/repositories/db.js';
@@ -116,6 +117,36 @@ describe('API identity', () => {
     const realIdentity = getApiIdentity();
     vi.stubEnv('IS_TEST', 'true');
     expect(realIdentity.startsWith(TEST_API_IDENTITY_PREFIX)).toBe(false);
+  });
+
+  // A run's post-cleanup reclaims exactly what its own test APIs stamped.
+  it("names the CI run in each test API's identity, which stays unique", async () => {
+    vi.stubEnv('ANYCLOUD_TEST_RUN_ID', '45721606390');
+    const runPrefix = `${TEST_API_IDENTITY_PREFIX}a53858f6`;
+    expect(testRunIdentityPrefix('45721606390')).toBe(runPrefix);
+
+    await bindDatabaseApiIdentity(await openDb('run-a.db'));
+    const first = getApiIdentity();
+    await bindDatabaseApiIdentity(await reopen('run-b.db'));
+    const second = getApiIdentity();
+    for (const identity of [first, second]) {
+      expect(identity).toMatch(/^[0-9a-f]{32}$/);
+      expect(identity.startsWith(runPrefix)).toBe(true);
+    }
+    expect(second).not.toBe(first);
+
+    const real = await reopen('run-real.db');
+    vi.stubEnv('IS_TEST', 'false');
+    await bindDatabaseApiIdentity(real);
+    const realIdentity = getApiIdentity();
+    vi.stubEnv('IS_TEST', 'true');
+    expect(realIdentity.startsWith(TEST_API_IDENTITY_PREFIX)).toBe(false);
+  });
+
+  it('refuses a run id that is not a GitHub run id', () => {
+    for (const runId of ['', 'abc', '-1', '1e3', '99999999999999999999']) {
+      expect(() => testRunIdentityPrefix(runId)).toThrow('Not a GitHub run id');
+    }
   });
 
   it('reuses the identity a local database already carries', async () => {

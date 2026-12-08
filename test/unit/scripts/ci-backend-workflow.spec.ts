@@ -165,14 +165,15 @@ const HOSTED_FALLBACKS: Record<string, Record<string, string>> = {
 // Each job's backmesh label, used unless CI_BACKEND is `hosted`; unlisted
 // jobs run on backmesh-ubuntu-2404-4vcpu. backmesh-ubuntu-2404-2vcpu takes the short notify and cleanup
 // jobs; backmesh-ubuntu-2404-8vcpu the deps base build.
-// On-demand labels take the K3s local clusters and the multi-hour dispatch
-// jobs, where a spot reclaim would cost more than on demand. The KVM
+// On-demand labels take the K3s local clusters, the multi-hour dispatch
+// jobs, where a spot reclaim would cost more than on demand, and the E2E
+// post-cleanups, a run's last chance to reclaim what its tests left. The KVM
 // labels give Local SmolVM `/dev/kvm`.
 const POST_CLEANUP = {
-  'post-cleanup-aws': 'backmesh-ubuntu-2404-2vcpu',
-  'post-cleanup-azure': 'backmesh-ubuntu-2404-2vcpu',
-  'post-cleanup-gcp': 'backmesh-ubuntu-2404-2vcpu',
-  'post-cleanup-lambda': 'backmesh-ubuntu-2404-2vcpu',
+  'post-cleanup-aws': 'backmesh-ubuntu-2404-od-4vcpu',
+  'post-cleanup-azure': 'backmesh-ubuntu-2404-od-4vcpu',
+  'post-cleanup-gcp': 'backmesh-ubuntu-2404-od-4vcpu',
+  'post-cleanup-lambda': 'backmesh-ubuntu-2404-od-4vcpu',
 };
 const BACKMESH_LABELS: Record<string, Record<string, string>> = {
   'actions-storage.yml': { cleanup: 'backmesh-ubuntu-2404-2vcpu' },
@@ -546,6 +547,32 @@ describe('CI backend workflow policy', () => {
     expect(clusterLocal?.slice(cleanup)).toContain('if: always()');
     expect(clusterLocal?.slice(cleanup)).toContain('failure() || cancelled()');
     expect(clusterLocal).toContain('timeout-minutes: 60');
+  });
+
+  it("names the run in every E2E test API and sweeps that run's resources in each post-cleanup", () => {
+    for (const file of [
+      'e2e-gpu.yml',
+      'e2e-job.yml',
+      'e2e-serve.yml',
+      'e2e-vm.yml',
+    ]) {
+      const workflow = load(workflowSource(file)) as {
+        env?: Record<string, string>;
+        jobs: Record<string, { steps: { if?: string; run?: string }[] }>;
+      };
+      expect(workflow.env?.ANYCLOUD_TEST_RUN_ID, file).toBe(
+        '${{ github.run_id }}',
+      );
+      for (const cloud of ['aws', 'azure', 'gcp', 'lambda']) {
+        const steps = workflow.jobs[`post-cleanup-${cloud}`].steps;
+        expect(steps, `${file}:${cloud}`).toContainEqual(
+          expect.objectContaining({
+            if: 'always()',
+            run: `CIPHER_KEY=$(openssl rand -hex 32) npx tsx ci/cleanup/${cloud}.ts --run-id \${{ github.run_id }}`,
+          }),
+        );
+      }
+    }
   });
 
   it('e2e-serve.yml queues every dispatch instead of replacing a pending run', () => {
