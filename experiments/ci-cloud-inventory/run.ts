@@ -209,7 +209,8 @@ const regions: string[] = aws([
 
 if (mode === 'delete-buckets') {
   // Exact names only, each refused unless it is named like an e2e Job's
-  // bucket, so backmesh's and other buckets in this account stay.
+  // bucket, so backmesh's and other buckets in this account stay. It matches
+  // names, not the test stamp, because the 2026-12-08 leftovers predate #79.
   const pattern =
     /^(j-input-d-j-|j-output-d-j-|d-j-|d-svup-|ckpt-d-j-|anycloud-tok2?-)/;
   const refused = targets.filter((name) => !pattern.test(name));

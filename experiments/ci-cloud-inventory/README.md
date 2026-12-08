@@ -68,17 +68,6 @@ and 6 VMs from three managed-cluster tests on Sep 2 to 4.
 [Run 48076208276](https://github.com/anycloud-sh/anycloud/actions/runs/48076208276)
 deleted them, and a re-list showed only the other organization's VMs left.
 
-## Promotion criteria
-
-None planned. The CI Resource Sweep reclaims stamped test resources every
-hour, and each e2e run's post-cleanup removes its own. Promote a periodic
-account-wide inventory only if a leak outside those stamps is found again.
-
-## Deletion criteria
-
-Delete this experiment once a month of CI Resource Sweep runs and one more
-inventory find no leaked e2e VMs on any cloud.
-
 On 2026-12-08 `resources` listed AWS's unattached EBS volumes, unassociated
 Elastic IPs and S3 buckets
 ([run 48140273072](https://github.com/anycloud-sh/anycloud/actions/runs/48140273072)).
@@ -91,3 +80,14 @@ and a re-list
 showed only backmesh's buckets and two experiment buckets left. GCP's CI project
 had no unattached disks or reserved IPs; its 30 test buckets (51.5 GB) were
 deleted with gcloud.
+
+## Promotion criteria
+
+None planned. The CI Resource Sweep reclaims stamped test resources every
+hour, and each e2e run's post-cleanup removes its own. Promote a periodic
+account-wide inventory only if a leak outside those stamps is found again.
+
+## Deletion criteria
+
+Delete this experiment once a month of CI Resource Sweep runs and one more
+inventory find no leaked e2e VMs on any cloud.
