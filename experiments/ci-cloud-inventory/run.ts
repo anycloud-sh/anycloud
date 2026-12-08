@@ -4,19 +4,26 @@
  * with its anycloud tags and age. With no arguments it changes nothing.
  *
  * `terminate <region>:<instance-id> ...` terminates exactly those instances,
- * after re-reading each one and refusing any that is not an e2e test VM: a
- * `d-j-` or `d-svup-` name, tagged `anycloud_user=local`. The account also
- * runs the Orca machine and backmesh, so nothing is selected by pattern.
+ * after re-reading each one and refusing the batch unless each carries a test
+ * API's owner-API stamp. The account also runs the Orca machine and backmesh,
+ * so nothing is selected by pattern. (The 2026-12-07 cleanup predated the
+ * stamp and matched `d-j-`/`d-svup-` names tagged `anycloud_user=local`.)
  *
- * `azure` lists the anycloud-tagged VMs in cloud-e2e's Azure subscription;
+ * `azure` lists the VMs a test API stamped in cloud-e2e's Azure subscription;
  * `azure delete <resource-group>/<vm> ...` deletes exactly those VMs with
- * their disks, network interfaces and public IPs, under the same refusal.
+ * their disks, network interfaces and public IPs. That subscription is
+ * another organization's, which runs anycloud too, so both use the test
+ * owner-API stamp, never names or user tags, and the log names nothing else.
  *
  * Usage (through spike.yml): yarn tsx experiments/ci-cloud-inventory/run.ts
  */
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { TEST_API_IDENTITY_PREFIX } from '../../src/api/services/api-identity.js';
+
+const isTestStamped = (tags: Record<string, string> | undefined) =>
+  (tags?.anycloud_owner_api ?? '').startsWith(TEST_API_IDENTITY_PREFIX);
 
 interface Row {
   region: string;
@@ -71,9 +78,8 @@ if (mode === 'azure') {
     const plans = targets.slice(1).map((target) => {
       const [group, name] = target.split('/');
       const vm = az(['vm', 'show', '--resource-group', group, '--name', name]);
-      const user = vm.tags?.anycloud_user;
-      if (!/^(d-j-|c-manage-)/.test(vm.name) || !user) {
-        throw new Error(`Not a leaked anycloud test VM: ${target}`);
+      if (!isTestStamped(vm.tags)) {
+        throw new Error(`Not a test API's VM: ${target}`);
       }
       const nics: string[] = vm.networkProfile.networkInterfaces.map(
         (nic: { id: string }) => nic.id,
@@ -128,11 +134,9 @@ if (mode === 'azure') {
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     ),
   );
-  const ours = vms.filter((vm) =>
-    Object.keys(vm.tags ?? {}).some((key) => key.startsWith('anycloud')),
-  );
+  const ours = vms.filter((vm) => isTestStamped(vm.tags));
   console.log(
-    `Azure: ${vms.length} VMs, ${ours.length} tagged by anycloud, ${vms.length - ours.length} others not shown`,
+    `Azure: ${vms.length} VMs, ${ours.length} stamped by a test API, ${vms.length - ours.length} others not shown`,
   );
   for (const vm of ours) {
     const tags = Object.fromEntries(
@@ -173,10 +177,7 @@ if (mode === 'terminate') {
         t.Value,
       ]),
     );
-    if (
-      !/^d-(j|svup)-/.test(tags.Name ?? '') ||
-      tags.anycloud_user !== 'local'
-    ) {
+    if (!isTestStamped(tags)) {
       refused.push(`${target} ${tags.Name ?? ''}`);
       continue;
     }

@@ -87,14 +87,15 @@ jobs:
       - name: Fail on any Lambda instance older than 6 hours
         if: always() && matrix.cloud == 'lambda' && steps.install.outcome == 'success'
         run: |
-          old=$(curl -fsS -u "$LAMBDA_API_KEY:" https://cloud.lambda.ai/api/v1/instances |
-            jq -r --argjson now "$(date +%s)" '.data[]
+          instances=$(curl -fsS -u "$LAMBDA_API_KEY:" https://cloud.lambda.ai/api/v1/instances) ||
+            { echo "::error::Could not list Lambda instances"; exit 1; }
+          old=$(jq -r --argjson now "$(date +%s)" '.data[]
               | select(.status != "terminated" and .status != "terminating")
               | ((.name // "" | split("|")) as $p
                  | (if $p[0] == "ac" then ($p[2] | tonumber?) else empty end)
-                   // (.first_healthy // empty | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) as $created
+                   // (.first_healthy // empty | .[0:19] + "Z" | fromdateiso8601)) as $created
               | select($now - $created > 6 * 3600)
-              | "\(.id) \(.name // "") \(.region.name) \(.instance_type.name) \(($now - $created) / 3600 | floor)h"')
+              | "\(.id) \(.name // "") \(.region.name) \(.instance_type.name) \(($now - $created) / 3600 | floor)h"' <<< "$instances")
           if [ -n "$old" ]; then
             echo "::error::Lambda instances older than 6 hours:"
             echo "$old"
@@ -129,6 +130,6 @@ jobs:
     uses: ./.github/workflows/notify-slack.yml
     with:
       message: >-
-        CI Resource Sweep found leaked resources (test resources older than the sweep age, or a Lambda instance older than 6 hours): ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        CI Resource Sweep failed (test resources older than the sweep age, a Lambda instance older than 6 hours, or a sweep error): ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets:
       SLACK_CI_WEBHOOK_URL: ${{ secrets.SLACK_CI_WEBHOOK_URL }}

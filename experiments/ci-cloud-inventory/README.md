@@ -14,11 +14,21 @@
 Lists every live EC2 instance in CI's AWS account, across all enabled regions,
 with its anycloud tags and age. With no arguments it changes nothing.
 `terminate <region>:<instance-id> ...` terminates exactly the named instances.
-It first re-reads each one and refuses the whole batch if any is not an e2e test
-VM (a `d-j-` or `d-svup-` name tagged `anycloud_user=local`). The account also
-runs the Orca machine and backmesh, so nothing is selected by pattern.
+It first re-reads each one and refuses the whole batch unless each carries a
+test API's owner-API stamp (#79). The account also runs the Orca machine and
+backmesh, so nothing is selected by pattern.
 
-`azure` lists the anycloud-tagged VMs in cloud-e2e's default Azure subscription, which another organization shares, so it prints nothing else. `azure delete <resource-group>/<vm> ...` deletes exactly those VMs with their disks, network interfaces and public IPs, refusing the batch unless each has a `d-j-` or `c-manage-` name and an anycloud user tag.
+`azure` lists only the VMs a test API stamped in cloud-e2e's default Azure
+subscription. That subscription belongs to another organization that also runs
+anycloud, so names and user tags can't tell its VMs from ours, and the public
+log must not name them. `azure delete <resource-group>/<vm> ...` deletes exactly
+those VMs with their disks, network interfaces and public IPs, under the same
+stamp refusal.
+
+The 2026-12-07 and 08 cleanup below predated these guards: its leaks had no
+stamp, so it matched `d-j-`, `d-svup-` and `c-manage-` names on exact IDs, and
+the first Azure listing printed the other organization's VM names. Those runs'
+logs were deleted on 2026-12-08.
 
 Run it through `spike.yml` with experiment `ci-cloud-inventory`. The inventory
 report is `aws-inventory.json` in the run's evidence artifact.
