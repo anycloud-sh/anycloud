@@ -7,6 +7,8 @@ It first re-reads each one and refuses the whole batch if any is not an e2e test
 VM (a `d-j-` or `d-svup-` name tagged `anycloud_user=local`). The account also
 runs the Orca machine and backmesh, so nothing is selected by pattern.
 
+`azure` lists the anycloud-tagged VMs in cloud-e2e's default Azure subscription, which another organization shares, so it prints nothing else. `azure delete <resource-group>/<vm> ...` deletes exactly those VMs with their disks, network interfaces and public IPs, refusing the batch unless each has a `d-j-` or `c-manage-` name and an anycloud user tag.
+
 Run it through `spike.yml` with experiment `ci-cloud-inventory`. The inventory
 report is `aws-inventory.json` in the run's evidence artifact.
 
@@ -36,3 +38,10 @@ No leaked resource found on any cloud was created after #79. Because the AWS
 account also holds the Orca machine and backmesh, an alarm on any old instance
 only works for Lambda, whose account only CI and spikes use. The CI Resource
 Sweep now runs that alarm for Lambda.
+
+On 2026-12-08,
+[run 48075623949](https://github.com/anycloud-sh/anycloud/actions/runs/48075623949)
+found 15 of our VMs in that Azure subscription: 9 e2e VMs from Nov 9 to 28,
+and 6 VMs from three managed-cluster tests on Sep 2 to 4.
+[Run 48076208276](https://github.com/anycloud-sh/anycloud/actions/runs/48076208276)
+deleted them, and a re-list showed only the other organization's VMs left.
