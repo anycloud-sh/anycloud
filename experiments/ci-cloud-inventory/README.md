@@ -1,5 +1,16 @@
 # CI cloud inventory
 
+- Status: run 47870006564 listed AWS, run 47871515077 terminated 25 leaked
+  e2e VMs there, and runs 48075623949 and 48076208276 listed and deleted 15 in
+  cloud-e2e's Azure subscription (2026-12-07 and 08). The results are below.
+- Decision record: the owner's request on 2026-12-07 to find and stop CI test
+  VMs left running in our cloud accounts, recorded in the handbook postmortem
+  `postmortems/2026-12-07-ci-test-vm-leaks.md`.
+- Run: `experiments/ci-cloud-inventory/run.ts` through the
+  [Spike workflow](../../.github/workflows/spike.yml), with `arguments` `[]`
+  (AWS list), `["terminate", "<region>:<id>", ...]`, `["azure"]` or
+  `["azure", "delete", "<group>/<vm>", ...]`, and no `cleanup_arguments`.
+
 Lists every live EC2 instance in CI's AWS account, across all enabled regions,
 with its anycloud tags and age. With no arguments it changes nothing.
 `terminate <region>:<instance-id> ...` terminates exactly the named instances.
@@ -45,3 +56,14 @@ found 15 of our VMs in that Azure subscription: 9 e2e VMs from Nov 9 to 28,
 and 6 VMs from three managed-cluster tests on Sep 2 to 4.
 [Run 48076208276](https://github.com/anycloud-sh/anycloud/actions/runs/48076208276)
 deleted them, and a re-list showed only the other organization's VMs left.
+
+## Promotion criteria
+
+None planned. The CI Resource Sweep reclaims stamped test resources every
+hour, and each e2e run's post-cleanup removes its own. Promote a periodic
+account-wide inventory only if a leak outside those stamps is found again.
+
+## Deletion criteria
+
+Delete this experiment once a month of CI Resource Sweep runs and one more
+inventory find no leaked e2e VMs on any cloud.
