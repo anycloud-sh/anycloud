@@ -207,6 +207,84 @@ const regions: string[] = aws([
   'us-east-1',
 ]).Regions.map((r: { RegionName: string }) => r.RegionName);
 
+if (mode === 'delete-buckets') {
+  // Exact names only, each refused unless it is named like an e2e Job's
+  // bucket, so backmesh's and other buckets in this account stay. It matches
+  // names, not the test stamp, because the 2026-12-08 leftovers predate #79.
+  const pattern =
+    /^(j-input-d-j-|j-output-d-j-|d-j-|d-svup-|ckpt-d-j-|anycloud-tok2?-)/;
+  const refused = targets.filter((name) => !pattern.test(name));
+  if (refused.length)
+    throw new Error(`Not e2e test buckets: ${refused.join(', ')}`);
+  for (const name of targets) {
+    const region =
+      aws(['s3api', 'get-bucket-location', '--bucket', name])
+        .LocationConstraint ?? 'us-east-1';
+    execFileSync(
+      'aws',
+      ['s3', 'rb', `s3://${name}`, '--force', '--region', region],
+      { stdio: ['ignore', 'ignore', 'inherit'] },
+    );
+    console.log(`deleted bucket ${name}`);
+  }
+  process.exit(0);
+}
+
+if (mode === 'resources') {
+  // Read-only: unattached EBS volumes, unassociated Elastic IPs and S3
+  // buckets, each with its anycloud tags.
+  const anycloudTags = (tags: { Key: string; Value: string }[] = []) =>
+    JSON.stringify(
+      Object.fromEntries(
+        tags
+          .filter((t) => /anycloud|backmesh/i.test(t.Key))
+          .map((t) => [t.Key, t.Value]),
+      ),
+    );
+  for (const region of regions) {
+    try {
+      const volumes = aws([
+        'ec2',
+        'describe-volumes',
+        '--region',
+        region,
+        '--filters',
+        'Name=status,Values=available',
+      ]).Volumes;
+      for (const v of volumes)
+        console.log(
+          `volume | ${region} | ${v.VolumeId} | ${v.Size} GiB ${v.VolumeType} | ${v.CreateTime} | ${anycloudTags(v.Tags)}`,
+        );
+      const addresses = aws([
+        'ec2',
+        'describe-addresses',
+        '--region',
+        region,
+      ]).Addresses.filter((a: { AssociationId?: string }) => !a.AssociationId);
+      for (const a of addresses)
+        console.log(
+          `address | ${region} | ${a.AllocationId} | ${a.PublicIp} | ${anycloudTags(a.Tags)}`,
+        );
+    } catch (error) {
+      console.log(
+        `error ${region}: ${(error as Error).message.split('\n')[0]}`,
+      );
+    }
+  }
+  for (const bucket of aws(['s3api', 'list-buckets']).Buckets) {
+    let tags = '{}';
+    try {
+      tags = anycloudTags(
+        aws(['s3api', 'get-bucket-tagging', '--bucket', bucket.Name]).TagSet,
+      );
+    } catch {
+      // No tags.
+    }
+    console.log(`bucket | ${bucket.Name} | ${bucket.CreationDate} | ${tags}`);
+  }
+  process.exit(0);
+}
+
 const rows: Row[] = [];
 const errors: string[] = [];
 for (const region of regions) {

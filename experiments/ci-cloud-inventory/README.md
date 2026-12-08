@@ -8,7 +8,8 @@
   `postmortems/2026-12-07-ci-test-vm-leaks.md`.
 - Run: `experiments/ci-cloud-inventory/run.ts` through the
   [Spike workflow](../../.github/workflows/spike.yml), with `arguments` `[]`
-  (AWS list), `["terminate", "<region>:<id>", ...]`, `["azure"]` or
+  (AWS list), `["terminate", "<region>:<id>", ...]`, `["resources"]`,
+  `["delete-buckets", "<name>", ...]`, `["azure"]` or
   `["azure", "delete", "<group>/<vm>", ...]`, and no `cleanup_arguments`.
 
 Lists every live EC2 instance in CI's AWS account, across all enabled regions,
@@ -66,6 +67,19 @@ found 15 of our VMs in that Azure subscription: 9 e2e VMs from Nov 9 to 28,
 and 6 VMs from three managed-cluster tests on Sep 2 to 4.
 [Run 48076208276](https://github.com/anycloud-sh/anycloud/actions/runs/48076208276)
 deleted them, and a re-list showed only the other organization's VMs left.
+
+On 2026-12-08 `resources` listed AWS's unattached EBS volumes, unassociated
+Elastic IPs and S3 buckets
+([run 48140273072](https://github.com/anycloud-sh/anycloud/actions/runs/48140273072)).
+There were no volumes or idle IPs, and 34 e2e buckets from Nov 9 to 28 without
+a test stamp. `delete-buckets`, which refuses any name not shaped like an e2e
+Job's bucket, deleted them
+([run 48142355771](https://github.com/anycloud-sh/anycloud/actions/runs/48142355771)),
+and a re-list
+([run 48142959539](https://github.com/anycloud-sh/anycloud/actions/runs/48142959539))
+showed only backmesh's buckets and two experiment buckets left. GCP's CI project
+had no unattached disks or reserved IPs; its 30 test buckets (51.5 GB) were
+deleted with gcloud.
 
 ## Promotion criteria
 
